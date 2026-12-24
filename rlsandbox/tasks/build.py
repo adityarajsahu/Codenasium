@@ -1,0 +1,32 @@
+"""Write the task splits to disk: python -m rlsandbox.tasks.build"""
+
+import argparse
+from collections import Counter
+from pathlib import Path
+
+from . import mbpp, toy
+from .schema import SPLITS, save_jsonl
+from .splits import deduplicate
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=Path("data/tasks"))
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args()
+
+    mbpp_tasks, skipped = mbpp.load()
+    tasks = toy.generate(args.seed) + mbpp_tasks
+    for task in tasks:
+        task.validate()
+    unique = deduplicate(tasks)
+
+    for split in SPLITS:
+        subset = [t for t in unique if t.split == split]
+        save_jsonl(subset, args.out / f"{split}.jsonl")
+        print(f"{split:10s} {len(subset):4d}  {dict(Counter(t.source for t in subset))}")
+    print(f"MBPP rows skipped: {skipped}; duplicates dropped: {len(tasks) - len(unique)}")
+
+
+if __name__ == "__main__":
+    main()
