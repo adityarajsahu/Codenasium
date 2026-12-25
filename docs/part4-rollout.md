@@ -56,10 +56,12 @@ The sample is small, so treat these as rough. They are not baselines; part 5 mea
 about 45 to 50 ms for 1 row or 64, so the CPU is the limit. Re-reading the whole context each round was about a
 third of generation time; keeping the cache between turns would remove most of that.
 
+In performance mode the same 64 attempts took 37 s to generate instead of 76 s (about 21 ms per step). Re-reading
+the context is now about half of that.
+
 ## Carry forward
 
 - Train on toy tasks first (part 6): most MBPP groups have no signal at this model size.
 - An untouched buggy file already earns partial credit (up to 0.43 above). T should count only improvement over
   the starting files.
-- Fix the turn limit (6 was used here, the default is 15) and the temperature before measuring the baseline.
 - The prompt was chosen on training tasks only. Keep it that way.

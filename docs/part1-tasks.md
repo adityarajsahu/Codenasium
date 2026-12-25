@@ -15,14 +15,17 @@ Tasks that need arbitrary test code (multi-file, SWE-style) will need a second t
 
 | source | train | validation | test | licence |
 |---|---|---|---|---|
-| toy (generated) | 392 | 70 | 70 | own |
-| MBPP (full) | 365 | 88 | 493 | CC-BY-4.0 |
+| toy (generated) | 352 | 68 | 70 | own |
+| MBPP (full) | 342 | 87 | 486 | CC-BY-4.0 |
+| HumanEval+ | – | – | 149 | Apache-2.0 |
 
-Counts are with seed 0, after deduplication (11 dropped) and before validation (see part 3). 7 MBPP rows are skipped because their
+Counts are with seed 0, after deduplication and before validation (see part 3). 7 MBPP rows are skipped because their
 tests are not of the form `f(literals) == literal`.
 
 ## Limits
 
 - Toy splits are by instance, so toy test scores only show learning on familiar patterns.
 - Most MBPP tasks have three checks, one of them visible, so a pass is weak evidence.
-- Test splits are not yet deduplicated against HumanEval+, which is added with evaluation (part 5).
+- Duplicates are found by identical prompts or by identical solutions after renaming. Two MBPP training tasks that
+  pose the same problem as a HumanEval+ task were removed by hand. Other paraphrases may remain.
+- HumanEval+ keeps 30 random cases per task and skips 9 tasks whose tests are not plain comparisons.

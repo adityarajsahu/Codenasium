@@ -53,6 +53,14 @@ def _hash(*parts: object) -> str:
 FREE = {"adapter", "seed", "commit", "uncommitted", "date", "seconds"}
 
 
+def _revision(name: str) -> str | None:
+    """The commit of a model in the local Hugging Face cache; None for a plain folder."""
+    from transformers.utils import cached_file
+
+    parts = Path(cached_file(name, "config.json", local_files_only=True)).parts
+    return parts[parts.index("snapshots") + 1] if "snapshots" in parts else None
+
+
 def describe_run(tasks: list[Task], chat: ChatFormat, model, *, adapter: str | None, seed: int, attempts: int,
                  temperature: float, config: AgentConfig) -> dict:
     """Everything that could change the numbers."""
@@ -61,7 +69,7 @@ def describe_run(tasks: list[Task], chat: ChatFormat, model, *, adapter: str | N
 
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
     return {
-        "model": base.config._name_or_path, "revision": getattr(base.config, "_commit_hash", None),
+        "model": base.config._name_or_path, "revision": _revision(base.config._name_or_path),
         "dtype": str(base.dtype), "adapter": adapter,
         "tasks": _hash([asdict(t) for t in tasks]), "task_count": len(tasks), "attempts": attempts,
         "prompts": _hash([chat.start(t) for t in tasks]),  # covers the prompt text, template and tokenizer
