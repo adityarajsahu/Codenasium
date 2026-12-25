@@ -16,6 +16,7 @@ from ..sandbox.docker import check_path
 from ..tasks import Task
 
 MAX_VALUE_CHARS = 100_000
+MAX_OUTPUT_BYTES = 20_000_000  # from one sandbox, however many cases there are
 
 # Runs inside the sandbox: forks one process per case and prints one JSON line per case. Forking
 # skips Python start-up, which takes about 0.25 s under gVisor. The driver imports little, and
@@ -211,7 +212,7 @@ def verify(task: Task, files: Mapping[str, str], case_timeout_s: float = 3.0, bu
         with DockerSandbox(files, image=task.image, limits=limits) as sandbox:
             results = [
                 sandbox.run_argv(["python3", "-I", "-c", DRIVER], stdin=spec, timeout=budget_s + 10,
-                                 output_bytes=2 * len(task.hidden_cases) * (MAX_VALUE_CHARS * 6 + 1000))
+                                 output_bytes=min(MAX_OUTPUT_BYTES, 2 * len(task.hidden_cases) * (MAX_VALUE_CHARS * 6 + 1000)))
                 for _ in range(repeats)
             ]
         if not results[-1].sandbox_died:

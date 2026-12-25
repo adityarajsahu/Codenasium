@@ -22,14 +22,18 @@ from .chat import ChatFormat
 from .episode import Episode, save_episodes
 
 
-def load_model(name: str, dtype: str = "bfloat16"):
-    """Return (model, chat format, eos ids, pad id)."""
+def load_model(name: str, dtype: str = "bfloat16", adapter: str | None = None):
+    """Return (model, chat format, eos ids, pad id), with a LoRA adapter applied if given."""
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(name)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model = AutoModelForCausalLM.from_pretrained(name, dtype=getattr(torch, dtype)).to(device)
+    if adapter:
+        from peft import PeftModel
+
+        model = PeftModel.from_pretrained(model, adapter)
     eos = model.generation_config.eos_token_id
     eos = eos if isinstance(eos, list) else [tokenizer.eos_token_id if eos is None else eos]
     pad = tokenizer.eos_token_id if tokenizer.pad_token_id is None else tokenizer.pad_token_id

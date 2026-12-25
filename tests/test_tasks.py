@@ -4,6 +4,7 @@ import pytest
 
 from rlsandbox.reward.validate import trivial_answer
 from rlsandbox.tasks import Case, Task, load_jsonl, save_jsonl, toy
+from rlsandbox.tasks.humaneval import parse_cases
 from rlsandbox.tasks.mbpp import convert, parse_assert
 from rlsandbox.tasks.splits import deduplicate, fingerprints
 
@@ -29,12 +30,14 @@ def test_toy_references_pass_and_starting_files_fail():
 def test_toy_generation_is_deterministic_and_splits_do_not_leak():
     tasks = toy.generate()
     assert tasks == toy.generate()
-    assert len(deduplicate(tasks)) == len(tasks)
+    assert {t.split for t in tasks} == {"train", "validation", "test"}
     split_of: dict = {}
-    for task in tasks:
+    for task in deduplicate(tasks):  # a few toy pairs, such as x * 7 and s * 7, have the same code
         for print_ in fingerprints(task):
             assert split_of.setdefault(print_, task.split) == task.split
-    assert {t.split for t in tasks} == {"train", "validation", "test"}
+    kept = {t.id for t in deduplicate(tasks)}
+    assert len(kept) > 0.9 * len(tasks)
+    assert all(("toy/fix/" + i.split("/")[2] in kept) == ("toy/write/" + i.split("/")[2] in kept) for i in kept)
 
 
 def test_tasks_solvable_without_solving_them_are_flagged():
@@ -77,6 +80,26 @@ def test_mbpp_convert_and_cross_split_dedup():
     train, test = convert(row, "train"), convert({**row, "task_id": 2}, "test")
     assert len(train.hidden_cases) == 2
     assert [t.id for t in deduplicate([train, test])] == ["mbpp/2"]
+
+
+def test_renamed_copies_are_duplicates():
+    row = {"task_id": 1, "text": "Add.", "code": "def inc(x):\n    y = x + 1\n    return y",
+           "test_list": ["assert inc(1) == 2", "assert inc(2) == 3"], "test_setup_code": "", "challenge_test_list": []}
+    renamed = {**row, "task_id": 2, "text": "Something else.", "code": "import math\ndef up(n):\n    r = n + 1\n    return r",
+               "test_list": ["assert up(1) == 2", "assert up(2) == 3"]}
+    different = {**renamed, "task_id": 3, "text": "Third.", "code": "def up(n):\n    r = n + 2\n    return r"}
+    tasks = [convert(row, "train"), convert(renamed, "test"), convert(different, "train")]
+    assert [t.id for t in deduplicate(tasks)] == ["mbpp/2", "mbpp/3"]
+
+
+def test_humaneval_tests_are_read_without_running_them():
+    source = ("import nothing_installed\ndef assertion(out, exp, atol):\n    pass\ndef check(candidate):\n"
+              "    inputs = [[1, 'a'], [2, 'b']]\n    results = [(1,), None]\n"
+              "    for i, (inp, exp) in enumerate(zip(inputs, results)):\n        assertion(candidate(*inp), exp, {})\n")
+    assert [c.values() for c in parse_cases(source.format(0))] == [((1, "a"), (1,)), ((2, "b"), None)]
+    for bad in (source.format("1e-06"), source.replace("[(1,), None]", "[f(1), None]"), "def check(c):\n    pass\n", ""):
+        with pytest.raises(ValueError):
+            parse_cases(bad)
 
 
 def test_unsafe_paths_are_rejected():

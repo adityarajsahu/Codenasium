@@ -93,3 +93,13 @@ def test_paused_rows_continue_exactly_where_they_stopped(model, monkeypatch):
     rest = greedy.generate([CONTEXTS[3] + first[3].tokens], [40 - len(first[3].tokens)])[0]
     assert first[3].tokens + rest.tokens == whole[3].tokens and rest.finish == whole[3].finish
     assert torch.allclose(torch.tensor(first[3].logprobs + rest.logprobs), torch.tensor(whole[3].logprobs), atol=1e-4)
+
+
+def test_an_untrained_adapter_changes_nothing(model):
+    import copy
+
+    peft = pytest.importorskip("peft")
+    config = peft.LoraConfig(r=4, target_modules="all-linear", task_type="CAUSAL_LM")
+    adapted = peft.get_peft_model(copy.deepcopy(model), config)
+    runs = [HFBackend(m, [EOS], 0, temperature=0).generate(CONTEXTS, [20] * 5) for m in (model, adapted)]
+    assert [g.tokens for g in runs[0]] == [g.tokens for g in runs[1]]

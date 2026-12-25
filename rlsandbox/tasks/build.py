@@ -4,7 +4,7 @@ import argparse
 from collections import Counter
 from pathlib import Path
 
-from . import mbpp, toy
+from . import humaneval, mbpp, toy
 from .schema import SPLITS, save_jsonl
 from .splits import deduplicate
 
@@ -16,7 +16,8 @@ def main() -> None:
     args = parser.parse_args()
 
     mbpp_tasks, skipped = mbpp.load()
-    tasks = toy.generate(args.seed) + mbpp_tasks
+    humaneval_tasks, humaneval_skipped = humaneval.load()
+    tasks = toy.generate(args.seed) + mbpp_tasks + humaneval_tasks
     for task in tasks:
         task.validate()
     unique = deduplicate(tasks)
@@ -25,7 +26,9 @@ def main() -> None:
         subset = [t for t in unique if t.split == split]
         save_jsonl(subset, args.out / f"{split}.jsonl")
         print(f"{split:10s} {len(subset):4d}  {dict(Counter(t.source for t in subset))}")
-    print(f"MBPP rows skipped: {skipped}; duplicates dropped: {len(tasks) - len(unique)}")
+    print(f"skipped: MBPP {skipped}, HumanEval+ {humaneval_skipped}")
+    kept = {t.id for t in unique}
+    print("duplicates dropped:", dict(Counter((t.split, t.source) for t in tasks if t.id not in kept)))
 
 
 if __name__ == "__main__":
