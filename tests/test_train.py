@@ -42,7 +42,8 @@ def setup(monkeypatch):
                 episode.add_model(sampled.tokens, sampled.logprobs)
                 if turn == 0:
                     episode.add_environment([20, 21, 22])
-            episode.verdict = Verdict((CaseResult("pass" if i % 2 else "wrong"),))
+            # The first task's attempts differ, the second's are all the same.
+            episode.verdict = Verdict((CaseResult("pass" if i % 2 or i >= 4 else "wrong"),))
             episodes.append(episode)
         return episodes
 
@@ -79,6 +80,14 @@ def test_a_resumed_run_ends_where_an_uninterrupted_one_does(setup, tmp_path):
     before = base(torch.tensor([[1, 2, 3]])).logits
     after = PeftModel.from_pretrained(base, tmp_path / "whole/checkpoint-4")(torch.tensor([[1, 2, 3]])).logits
     assert not torch.allclose(before, after)
+
+
+def test_skipping_attempts_without_signal_changes_nothing(setup, tmp_path, monkeypatch):
+    grpo.train(TASKS, grpo.TrainConfig(steps=2, **SMALL), tmp_path / "skipping")
+    monkeypatch.setattr(grpo, "NO_SIGNAL", -1.0)
+    grpo.train(TASKS, grpo.TrainConfig(steps=2, **SMALL), tmp_path / "all")
+    one, two = (weights(tmp_path / run / "checkpoint-2") for run in ("skipping", "all"))
+    assert all(torch.allclose(one[k], two[k], atol=1e-6) for k in one)
 
 
 def test_training_on_other_probabilities_than_were_sampled_is_an_error(setup, tmp_path, monkeypatch):

@@ -35,6 +35,7 @@ from ..tasks import Task, load_jsonl
 # 0.02 on average from rounding; much more means it is training on something other than what was sampled.
 MAX_LOGPROB_GAP = 0.1
 MACHINE_RETRIES = 2
+NO_SIGNAL = 1e-6  # an advantage below this is rounding: every attempt at the task scored the same
 
 
 @dataclass(frozen=True)
@@ -122,7 +123,8 @@ def outcome(completions, outcome, **_) -> list[float | None]:
 
 
 class Trainer(GRPOTrainer):
-    """Checks on every micro-batch that the trained probabilities are those the tokens were sampled with."""
+    """Skips attempts that cannot teach anything, and checks for the others that the trained
+    probabilities are those the tokens were sampled with."""
 
     def _get_per_token_logps_and_entropies(self, *args, **kwargs):
         result = super()._get_per_token_logps_and_entropies(*args, **kwargs)
@@ -130,6 +132,8 @@ class Trainer(GRPOTrainer):
         return result
 
     def _compute_loss(self, model, inputs):
+        if self.beta == 0 and inputs["advantages"].abs().max() < NO_SIGNAL:
+            return 0.0 * next(p for p in model.parameters() if p.requires_grad).sum()  # what it would be, for free
         loss = super()._compute_loss(model, inputs)
         mask = (inputs["completion_mask"] * inputs["tool_mask"]).bool()
         gap = (self._last_logps - inputs["sampling_per_token_logps"])[mask].abs().mean().item()
@@ -142,7 +146,7 @@ class Progress(TrainerCallback):
         self.path, self.began = out / "metrics.jsonl", time.monotonic()
 
     def on_log(self, args, state, control, logs=None, **_):
-        if "logprob_gap" not in logs:  # the summary at the end
+        if "reward" not in logs:  # the summary at the end
             return
         now = time.monotonic()
         record = {"step": state.global_step, "seconds": now - self.began, **logs}
@@ -151,9 +155,10 @@ class Progress(TrainerCallback):
             handle.write(json.dumps(record) + "\n")
         solved = " ".join(f"{k.removeprefix('solved/')} {v:.0%}" for k, v in logs.items() if k.startswith("solved/"))
         print(f"step {state.global_step:4d}  reward {logs['reward']:.3f}  solved {logs['solved']:.0%} ({solved})  "
-              f"no signal {logs['frac_reward_zero_std']:.0%}  entropy {logs['entropy']:.2f}  gap {logs['logprob_gap']:.3f}  "
+              f"no signal {logs['frac_reward_zero_std']:.0%}  submitted {logs['submitted']:.0%}  turns {logs['turns']:.1f}  "
+              f"gap {logs.get('logprob_gap', 0):.3f}  "
               f"{record['seconds']:.0f}s", flush=True)
-        if logs["logprob_gap"] > MAX_LOGPROB_GAP:
+        if logs.get("logprob_gap", 0) > MAX_LOGPROB_GAP:  # absent if nothing had to be trained on
             raise RuntimeError(f"trained and sampled log-probabilities differ by {logs['logprob_gap']:.3f} on average")
 
 
