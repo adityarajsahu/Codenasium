@@ -60,8 +60,8 @@ def generate(seed: int = 0) -> list[Task]:
             reference = _solution(name, param, good.format(k=k))
             namespace: dict = {}
             exec(reference, namespace)  # our own template code, not model output
-            # Include values around k so comparisons and slices are exercised at the boundary.
-            edges = {int: [k, k + 1, 0], list: [[k - 1, k, k + 1], []], str: ["ab", ""]}
+            # Include values around k, and a list longer than k, so comparisons and slices have an effect.
+            edges = {int: [k, k + 1, 0], list: [[k - 1, k, k + 1], [], list(range(1, k + 3))], str: ["ab", ""]}
             inputs = edges[type(make(rng))]
             while len(inputs) < CASES_PER_TASK:
                 candidate = make(rng)
@@ -69,7 +69,7 @@ def generate(seed: int = 0) -> list[Task]:
                     inputs.append(candidate)
             cases = [Case.of((v,), namespace[name](v)) for v in inputs]
             # One split per (family, k), so the write and fix variants never straddle splits.
-            roll = rng.random()
+            roll = random.Random(f"{seed}:split:{name}").random()
             split = "train" if roll < 0.70 else "validation" if roll < 0.85 else "test"
 
             shown = inputs[-1]

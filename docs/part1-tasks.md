@@ -15,16 +15,14 @@ Tasks that need arbitrary test code (multi-file, SWE-style) will need a second t
 
 | source | train | validation | test | licence |
 |---|---|---|---|---|
-| toy (generated) | 352 | 98 | 82 | own |
+| toy (generated) | 392 | 70 | 70 | own |
 | MBPP (full) | 365 | 88 | 493 | CC-BY-4.0 |
 
-Counts are with seed 0, after deduplication (11 dropped). 7 MBPP rows are skipped because their
+Counts are with seed 0, after deduplication (11 dropped) and before validation (see part 3). 7 MBPP rows are skipped because their
 tests are not of the form `f(literals) == literal`.
 
 ## Limits
 
 - Toy splits are by instance, so toy test scores only show learning on familiar patterns.
 - Most MBPP tasks have three checks, one of them visible, so a pass is weak evidence.
-- Comparison rules (for example float tolerance) belong to the verifier.
 - Test splits are not yet deduplicated against HumanEval+, which is added with evaluation (part 5).
-- MBPP reference solutions are not validated yet; that needs the sandbox and verifier (parts 2 and 3).

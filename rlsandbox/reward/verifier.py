@@ -190,7 +190,7 @@ def score(task: Task, output: str) -> Verdict:
     return Verdict(tuple(results), task.metadata.get("visible_case"))
 
 
-def verify(task: Task, files: Mapping[str, str], case_timeout_s: float = 5.0, budget_s: float = 20.0,
+def verify(task: Task, files: Mapping[str, str], case_timeout_s: float = 3.0, budget_s: float = 9.0,
            limits: Limits = Limits(), repeats: int = 1) -> Verdict:
     """Run the hidden cases on `files`, the exported workspace of a finished attempt.
 

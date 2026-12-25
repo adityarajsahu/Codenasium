@@ -1,5 +1,6 @@
 import pytest
 
+from rlsandbox.reward.validate import trivial_answer
 from rlsandbox.tasks import Case, Task, load_jsonl, save_jsonl, toy
 from rlsandbox.tasks.mbpp import convert, parse_assert
 from rlsandbox.tasks.splits import deduplicate, fingerprints
@@ -18,6 +19,7 @@ def test_toy_references_pass_and_starting_files_fail():
         task.validate()
         assert passes(task, task.reference["solution.py"]), task.id
         assert not passes(task, task.files["solution.py"]), task.id
+        assert trivial_answer(task) is None, task.id
 
 
 def test_toy_generation_is_deterministic_and_splits_do_not_leak():
