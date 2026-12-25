@@ -154,11 +154,11 @@ class Progress(TrainerCallback):
         with self.path.open("a") as handle:
             handle.write(json.dumps(record) + "\n")
         solved = " ".join(f"{k.removeprefix('solved/')} {v:.0%}" for k, v in logs.items() if k.startswith("solved/"))
+        gap = f"{logs['logprob_gap']:.3f}" if "logprob_gap" in logs else "-"  # nothing had to be trained on
         print(f"step {state.global_step:4d}  reward {logs['reward']:.3f}  solved {logs['solved']:.0%} ({solved})  "
               f"no signal {logs['frac_reward_zero_std']:.0%}  submitted {logs['submitted']:.0%}  turns {logs['turns']:.1f}  "
-              f"gap {logs.get('logprob_gap', 0):.3f}  "
-              f"{record['seconds']:.0f}s", flush=True)
-        if logs.get("logprob_gap", 0) > MAX_LOGPROB_GAP:  # absent if nothing had to be trained on
+              f"gap {gap}  {record['seconds']:.0f}s", flush=True)
+        if logs.get("logprob_gap", 0) > MAX_LOGPROB_GAP:
             raise RuntimeError(f"trained and sampled log-probabilities differ by {logs['logprob_gap']:.3f} on average")
 
 

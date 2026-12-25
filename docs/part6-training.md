@@ -37,7 +37,8 @@ Two side effects, both free under this reward, and targets for the process rewar
 - It never reads a file or runs a test. On MBPP, 112 of 328 attempts fail with a TypeError. A likely
   reason is that only the shown test reveals the arguments, and the model no longer looks at it.
 
-Toy tasks are used up: from about step 10 on 95 to 100% are solved and most groups carry no signal. MBPP now has some:
+Toy tasks are used up: from about step 10 on 95 to 100% are solved and most groups carry no signal, so they cannot
+show whether the process reward helps. MBPP now has some signal:
 21 of 82 validation tasks are solved at least once, against 7 before.
 
 ## Limits
@@ -52,11 +53,11 @@ Toy validation tasks are new instances of the 14 trained families, so 99.6% says
 - **Left out of the group:** machine failures (after two retries) and attempts whose sandbox died, because sandboxes
   were seen dying during harmless commands. The count is logged; a rise would mean the model is exploiting it.
 - **Update:** GRPO with LoRA rank 16, learning rate 1e-4, advantage = reward minus group mean, no division by
-  the spread, no KL penalty (`--kl-weight` turns it on). Each batch is used once, so the clipping of GRPO has no effect.
+  the spread, no KL penalty, unlike the original plan (`--kl-weight` turns it on; tried for two steps only). Each batch is used once, so the clipping of GRPO has no effect.
 - **No-signal attempts are skipped.** If all attempts at a task score the same, the gradient is zero. A test checks
   that skipping gives the same adapter.
 - **Log-prob check:** every trained token's probability is compared with the one it was sampled with; a run stops if
-  they differ by more than 0.1 on average. Seen: 0.000 in float32, up to 0.008 in bfloat16.
+  they differ by more than 0.1 on average. The log shows `-` when a step had nothing to train on. Seen: 0.000 in float32, up to 0.010 in bfloat16.
 - **Resume:** sampling is seeded by step, so a resumed run repeats what an uninterrupted one would do. Tested exactly on a
   tiny model, and used in the run above (stopped at step 10).
 
@@ -65,7 +66,8 @@ Toy validation tasks are new instances of the 14 trained families, so 99.6% says
 - Overfitting 10 tasks (6 write, 4 fix; mark fixed at 80% beforehand): 43.8% before, 100% after 10 steps, 80 fresh
   attempts each. Planned for 20 steps, stopped at 10 because 90% of the groups had no signal left.
 - `experiments/training_check.py`: a reloaded adapter predicts the same as the model in the trainer in float32
-  (difference 0.0004). In bfloat16 they differ by rounding (0.06 on average for the text's own tokens), because the trainer
-  runs under autocast and evaluation does not. Evaluation measures the exported adapter.
+  (difference 0.0004). In bfloat16 they differ by rounding (about 0.05 on average for the text's own tokens): the
+  trainer runs under autocast and swaps in fused kernels for some layers, evaluation does neither. With both switched on,
+  the reloaded model matches exactly. Baseline and trained model were both measured the evaluation way.
 - Peak GPU memory 4.0 GB. A step takes 75 to 100 s. Under steady load the laptop GPU reaches 89 C and was seen
   slowing itself to about 550 of 2100 MHz, which makes everything up to three times slower.
