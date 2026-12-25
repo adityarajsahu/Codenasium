@@ -17,8 +17,9 @@ from ..rollout import AgentConfig, Backend, ChatFormat, Episode, load_episodes, 
 from ..sandbox import sweep
 from ..tasks import SPLITS, Task, load_jsonl
 
+# Chosen on training tasks (docs/part5-evaluation.md). Training must sample at the same temperature.
 AGENT = AgentConfig(concurrency=64, max_turns=6)
-TEMPERATURE = 1.0
+TEMPERATURE = 0.7
 ATTEMPTS = 4
 MACHINE_RETRIES = 3
 
