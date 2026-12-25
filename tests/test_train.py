@@ -44,7 +44,7 @@ def setup(monkeypatch):
                 if turn == 0:
                     episode.add_environment([20, 21, 22])
             # The first task's attempts differ, the second's are all the same.
-            episode.verdict = Verdict((CaseResult("pass" if i % 2 or i >= 4 else "wrong"),))
+            episode.verdict = Verdict((CaseResult("pass" if i % 2 or i >= 4 else "wrong"),) * 8)
             episodes.append(episode)
         return episodes
 
