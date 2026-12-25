@@ -22,10 +22,11 @@ FALLBACK_TOOLS = (
     '<tool_call>\n{{"name": "read_file", "arguments": {{"path": "solution.py"}}}}\n</tool_call>'
 )
 # A worked example, shown before the task. Without it a 0.5B model calls the task's function as a tool.
-DEMO_TASK = "Write a function `double(x)` in solution.py. It should return x times two."
+# It must not match any toy family, or it would give away an answer.
+DEMO_TASK = "Write a function `shout(s)` in solution.py. It should return the string s with '!' added at the end."
 DEMO = [  # (tool, arguments, result)
-    ("read_file", {"path": "solution.py"}, "def double(x):\n    pass"),
-    ("write_file", {"path": "solution.py", "content": "def double(x):\n    return x * 2\n"}, "written"),
+    ("read_file", {"path": "solution.py"}, "def shout(s):\n    pass"),
+    ("write_file", {"path": "solution.py", "content": "def shout(s):\n    return s + '!'\n"}, "written"),
     ("run_command", {"command": "python3 test_solution.py"}, "ok"),
     ("submit", {}, ""),
 ]

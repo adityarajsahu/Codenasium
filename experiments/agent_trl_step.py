@@ -1,7 +1,8 @@
 """One GRPO step on real agent episodes: python experiments/agent_trl_step.py --dtype float32
 
 Checks that TRL accepts the agent loop as its `rollout_func`, that the log-probabilities recorded
-while sampling match the trainer's own, and that the step changes the adapter.
+while sampling match the trainer's own, that TRL trains on exactly our tokens and mask, that a missing reward
+does no harm, and that the step changes the adapter.
 """
 
 import argparse
@@ -28,11 +29,12 @@ tasks = {t.id: t for t in toy.generate() if t.split == "train" and t.id in ("toy
                                                                           "toy/write/multiply_3", "toy/fix/add_4")}
 tasks = dict(list(tasks.items())[:2])
 config = AgentConfig(concurrency=16, max_turns=args.max_turns, max_turn_tokens=200, max_episode_tokens=2048)
+backend = HFBackend(model, eos, pad)
 seen = []
 
 
 def rollout(prompts, trainer):
-    backend = HFBackend(trainer.accelerator.unwrap_model(trainer.model), eos, pad)
+    backend.model = trainer.accelerator.unwrap_model(trainer.model)
     episodes = run_episodes([tasks[p] for p in prompts], backend, chat, config)
     seen.extend(episodes)
     return as_trl(episodes)
@@ -40,7 +42,9 @@ def rollout(prompts, trainer):
 
 def reward(episode, **kwargs):
     # None marks a machine failure, which TRL leaves out of the group.
-    return [None if e.verdict is None else 0.6 * e.verdict.passed + 0.2 * e.verdict.fraction for e in episode]
+    rewards = [None if e.verdict is None else 0.6 * e.verdict.passed + 0.2 * e.verdict.fraction for e in episode]
+    rewards[3] = None  # as if the machine had failed here
+    return rewards
 
 
 differences = []
@@ -49,6 +53,12 @@ differences = []
 class CheckingTrainer(GRPOTrainer):
     def _generate_and_score_completions(self, inputs):
         batch = super()._generate_and_score_completions(inputs)
+        for i, episode in enumerate(seen):
+            real = batch["completion_mask"][i].bool()
+            assert batch["completion_ids"][i][real].tolist() == episode.completion_ids
+            assert batch["tool_mask"][i][real].tolist() == episode.env_mask
+        print("batch equals the episodes; longest has", max(sum(e.env_mask) for e in seen), "model tokens")
+        print("advantages:", [round(a, 2) for a in batch["advantages"].tolist()])
         policy = self.accelerator.unwrap_model(self.model)
         policy.eval()
         for episode in seen:

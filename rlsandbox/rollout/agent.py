@@ -25,7 +25,7 @@ class AgentConfig:
 
 
 class _Attempt:
-    """One episode and its sandbox. `step` and `finish` run in worker threads, `generate` never does."""
+    """One episode and its sandbox. `step` and `verify` run in worker threads."""
 
     def __init__(self, task: Task, chat: ChatFormat, config: AgentConfig, pool: ThreadPoolExecutor):
         self.task, self.chat, self.config = task, chat, config
@@ -56,8 +56,11 @@ class _Attempt:
         self.partial = Generation([], [], "paused")
         try:
             self._step(turn)
+            if self.episode.end_reason:
+                self._release()
         except SandboxError as error:
             self.episode.end_reason, self.episode.error = "infra", str(error)
+            self.close()
 
     def _step(self, generation: Generation) -> None:
         episode, config = self.episode, self.config
@@ -100,17 +103,20 @@ class _Attempt:
             else:
                 episode.add_environment(reply)
 
-    def finish(self) -> None:
-        """Export the workspace, destroy the sandbox and verify the result in a fresh one."""
+    def _release(self) -> None:
+        """Export the workspace and destroy the sandbox, so it is not held while waiting for a verifier."""
+        if self.episode.end_reason != "sandbox_died":
+            try:
+                self.episode.files = self.sandbox.export()
+            except ValueError as error:
+                self.episode.error = str(error)
+        self.close()
+
+    def verify(self) -> None:
+        """Score the exported workspace in a fresh sandbox."""
         episode = self.episode
         episode.tool_log = self.tools.log
         try:
-            if episode.end_reason not in ("infra", "sandbox_died"):
-                try:
-                    episode.files = self.sandbox.export()
-                except ValueError as error:
-                    episode.error = str(error)
-            self.close()
             if episode.end_reason != "infra":
                 if episode.files is None:
                     episode.verdict = Verdict.failed(self.task, episode.error or episode.end_reason)
@@ -150,7 +156,7 @@ def run_episodes(tasks: list[Task], backend: Backend, chat: ChatFormat,
                 timings["generate"] = timings.get("generate", 0.0) + generated - started
                 timings["tools"] = timings.get("tools", 0.0) + time.monotonic() - generated
 
-                finishing += [verifiers.submit(a.finish) for a in active if a.episode.end_reason]
+                finishing += [verifiers.submit(a.verify) for a in active if a.episode.end_reason]
                 active = [a for a in active if not a.episode.end_reason]
             started = time.monotonic()
             for future in finishing:

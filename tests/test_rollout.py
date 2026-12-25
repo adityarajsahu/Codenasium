@@ -115,7 +115,7 @@ def test_worked_example_and_files_come_before_the_first_turn():
     text = TOKENIZER.decode(ChatFormat(TOKENIZER, EOS, show_files=True).start(TASKS[0]))
     calls = [c for part in text.split("<|im_start|>assistant\n")[1:] for c in parse_calls(part.split("<|im_end|>")[0])]
     assert [c.name for c in calls] == ["read_file", "write_file", "run_command", "submit"]
-    assert text.index("double(x)") < text.index(TASKS[0].prompt) < text.index(TASKS[0].files["solution.py"])
+    assert text.index("shout(s)") < text.index(TASKS[0].prompt) < text.index(TASKS[0].files["solution.py"])
     assert text.endswith("<|im_start|>assistant\n")
 
 

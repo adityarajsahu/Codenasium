@@ -22,7 +22,8 @@ which TRL cannot reproduce. Tokens are drawn from softmax(logits / temperature),
 When a quarter or less of a batch is still generating after 32 steps, those turns pause and continue next round.
 
 `experiments/agent_trl_step.py` runs one GRPO step with this loop as `rollout_func`. In float32, 1679 model
-tokens matched the trainer's log-probabilities to within 0.00005, and training peaked at 2.29 GB.
+tokens matched the trainer's log-probabilities to within 0.00005, and training peaked at 2.29 GB. The batch TRL
+trains on equals our tokens and mask exactly. An attempt with reward `None` gets an advantage of 0.
 
 ## First look at Qwen2.5-0.5B (train split, before any training)
 
@@ -31,10 +32,14 @@ the prompt fixed that. On the same 48 tasks, one attempt each:
 
 | prompt | solved |
 |---|---|
-| worked example | 13 (27%) |
-| worked example and starting files | 4 (8%) |
+| worked example `double(x)` | 13 (27%) |
+| worked example `double(x)` and starting files | 4 (8%) |
+| worked example `shout(s)`, now in use | 8 (17%) |
 
-24 other tasks, 8 attempts each, 6 turns at most, temperature 1:
+`double(x)` was replaced because it is the answer to the toy task `multiply_2`. With it, toy/write scored 12 of 16;
+with `shout(s)`, 7 of 16. So part of the earlier score probably came from the example resembling the tasks.
+
+The next sample still used `double(x)`, so its toy/write figure is too high. 24 other tasks, 8 attempts each, 6 turns at most, temperature 1:
 
 | group | tasks | solved attempts | tasks with both passes and failures |
 |---|---|---|---|
@@ -56,4 +61,5 @@ third of generation time; keeping the cache between turns would remove most of t
 - Train on toy tasks first (part 6): most MBPP groups have no signal at this model size.
 - An untouched buggy file already earns partial credit (up to 0.43 above). T should count only improvement over
   the starting files.
+- Fix the turn limit (6 was used here, the default is 15) and the temperature before measuring the baseline.
 - The prompt was chosen on training tasks only. Keep it that way.
