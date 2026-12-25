@@ -1,4 +1,4 @@
-"""Train a LoRA adapter: python -m rlsandbox.train.grpo --tasks pool.jsonl --steps 100 --out runs/my-training
+"""Train a LoRA adapter: python -m rlsandbox.train.grpo --source toy --steps 40 --out runs/my-training
 
 Each step attempts `tasks-per-step` tasks `attempts` times in sandboxes, scores the attempts and
 updates the adapter once. An attempt is reinforced by how much better it did than the average attempt
@@ -232,13 +232,15 @@ def train(tasks: list[Task], config: TrainConfig, out: Path, resume: bool = Fals
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--tasks", type=Path, required=True, help="a .jsonl file of tasks from the train split")
+    parser.add_argument("--tasks", type=Path, default=Path("data/tasks/validated/train.jsonl"))
+    parser.add_argument("--source", help="only tasks from this source, for example toy")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--resume", action="store_true")
     for name, default in asdict(TrainConfig()).items():
         parser.add_argument("--" + name.replace("_", "-"), type=type(default), default=default)
     args = vars(parser.parse_args())
-    tasks, out, resume = load_jsonl(args.pop("tasks")), args.pop("out"), args.pop("resume")
+    path, source, out, resume = (args.pop(k) for k in ("tasks", "source", "out", "resume"))
+    tasks = [t for t in load_jsonl(path) if source in (None, t.source)]
     train(tasks, TrainConfig(**args), out, resume)
 
 
