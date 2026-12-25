@@ -1,7 +1,7 @@
 # Part 6: training on the outcome
 
 ```bash
-python -m rlsandbox.train.grpo --source toy --steps 40 --out runs/toy-s0 [--resume]
+python -m rlsandbox.train.grpo --mix toy=352 --steps 40 --out runs/toy-s0 [--resume]
 ```
 
 ## Result

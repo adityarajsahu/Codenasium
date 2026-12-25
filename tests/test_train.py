@@ -36,7 +36,8 @@ def setup(monkeypatch):
         played.append([t.id for t in tasks])
         episodes = []
         for i, task in enumerate(tasks):
-            episode = Episode(task.id, [10 + i, 11, 12], metadata={"source": "toy"}, end_reason="submitted", files={})
+            episode = Episode(task.id, [10 + i, 11, 12], metadata={"source": "toy"}, end_reason="submitted",
+                              files=dict(task.files))
             for turn in range(2):
                 sampled = backend.generate([episode.context], [3 + i % 3])[0]
                 episode.add_model(sampled.tokens, sampled.logprobs)
@@ -107,7 +108,7 @@ def test_training_on_other_probabilities_than_were_sampled_is_an_error(setup, tm
 
 
 def test_attempts_without_a_fair_score_are_left_out(setup, tmp_path):
-    rollouts = grpo.Rollouts(TASKS, {t.id: 0.0 for t in TASKS}, None, None, tmp_path, 0)
+    rollouts = grpo.Rollouts(TASKS, {t.id: 0.0 for t in TASKS}, None, None, tmp_path, 0, "outcome")
     passed = Verdict((CaseResult("pass"),))
     assert rollouts.reward(Episode(TASKS[0].id, [1], verdict=passed, end_reason="submitted")) == pytest.approx(0.8)
     assert rollouts.reward(Episode(TASKS[0].id, [1], verdict=None, end_reason="infra")) is None
@@ -123,3 +124,23 @@ def test_runs_are_not_mixed_up(setup, tmp_path):
     held_out = [t for t in toy.generate() if t.split == "validation"][:3]
     with pytest.raises(ValueError, match="train split"):
         grpo.train(held_out, grpo.TrainConfig(steps=1, **SMALL), tmp_path / "other")
+
+
+def test_the_reward_switch_changes_only_the_reward(tmp_path):
+    task, passed = TASKS[0], Verdict((CaseResult("pass"),) * 8)
+    rewards = {}
+    for kind in ("outcome", "full"):
+        rollouts = grpo.Rollouts(TASKS, {t.id: 0.0 for t in TASKS}, None, None, tmp_path, 0, kind)
+        episode = Episode(task.id, [1], verdict=passed, end_reason="turn_limit", metadata={"source": "toy"},
+                          files={**task.files, "solution.py": task.reference["solution.py"]})
+        rewards[kind] = rollouts.reward(episode)
+        assert 0 < episode.metadata["process"] < 1  # recorded either way
+        assert grpo.describe([episode])["process"] == episode.metadata["process"]
+    assert rewards["outcome"] == pytest.approx(0.8) and rewards["full"] != rewards["outcome"]
+    with pytest.raises(ValueError, match="unknown reward"):
+        grpo.Rollouts(TASKS, {}, None, None, tmp_path, 0, "other")
+
+
+def test_mix_is_the_same_every_time():
+    tasks = [t for t in toy.generate() if t.split == "train"]
+    assert grpo.mix_tasks(tasks, "toy=5") == grpo.mix_tasks(tasks, "toy=5") and len(grpo.mix_tasks(tasks, "toy=5")) == 5

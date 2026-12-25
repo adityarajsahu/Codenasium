@@ -40,11 +40,15 @@ class _Rename(ast.NodeTransformer):
 
 
 def fingerprints(task: Task) -> set[tuple[str, str]]:
-    """Two tasks are duplicates if they share a normalised prompt or the same solution up to renaming."""
+    """Two tasks are duplicates if they share a normalised prompt or the same solution up to renaming.
+
+    Files besides solution.py and the test are part of the problem: with another number in notes.txt it is another task.
+    """
     words = " ".join(re.findall(r"[a-z0-9]+", task.prompt.lower()))
     tree = ast.parse(task.reference["solution.py"])
     tree.body = [node for node in tree.body if not isinstance(node, (ast.Import, ast.ImportFrom))]
-    return {("prompt", words), ("code", ast.dump(_Rename().visit(tree)))}
+    others = "".join(text for name, text in sorted(task.files.items()) if name not in ("solution.py", "test_solution.py"))
+    return {("prompt", words), ("code", ast.dump(_Rename().visit(tree)) + others)}
 
 
 def deduplicate(tasks: list[Task]) -> list[Task]:

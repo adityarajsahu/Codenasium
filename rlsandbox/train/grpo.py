@@ -1,8 +1,10 @@
-"""Train a LoRA adapter: python -m rlsandbox.train.grpo --source toy --steps 40 --out runs/my-training
+"""Train a LoRA adapter: python -m rlsandbox.train.grpo --mix toy=64 --steps 40 --out runs/my-training
 
 Each step attempts `tasks-per-step` tasks `attempts` times in sandboxes, scores the attempts and
 updates the adapter once. An attempt is reinforced by how much better it did than the average attempt
-at the same task. Add --resume to continue a stopped run from its last checkpoint.
+at the same task. `--reward outcome` scores only the result, `--reward full` also how it was reached
+(rlsandbox/reward/process.py). `--mix toy=64,mbpp=128` picks that many tasks from each source.
+Add --resume to continue a stopped run from its last checkpoint.
 
 The output folder holds settings.json, metrics.jsonl (one line per step), episodes/ (every attempt)
 and checkpoint-N folders, which `rlsandbox.eval.evaluate --adapter` accepts.
@@ -10,6 +12,7 @@ and checkpoint-N folders, which `rlsandbox.eval.evaluate --adapter` accepts.
 
 import argparse
 import json
+import random
 import subprocess
 import time
 from collections import Counter
@@ -24,7 +27,8 @@ from transformers.trainer_utils import get_last_checkpoint
 from trl import GRPOConfig, GRPOTrainer
 
 from ..eval.evaluate import AGENT, TEMPERATURE
-from ..reward import outcome_reward, starting_fractions, verify
+from ..reward import full_reward, judge_process, outcome_reward, starting_fractions, verify
+from ..reward.process import WEIGHTS
 from ..rollout import AgentConfig, Episode, as_trl, run_episodes, save_episodes
 from ..rollout.backend import HFBackend
 from ..rollout.run import load_model
@@ -41,6 +45,7 @@ NO_SIGNAL = 1e-6  # an advantage below this is rounding: every attempt at the ta
 @dataclass(frozen=True)
 class TrainConfig:
     model: str = "Qwen/Qwen2.5-0.5B-Instruct"
+    reward: str = "full"  # or "outcome"
     steps: int = 100
     tasks_per_step: int = 8
     attempts: int = 8
@@ -57,9 +62,11 @@ class Rollouts:
     """TRL's `rollout_func`: plays the tasks it is given and returns the tokens with their rewards."""
 
     def __init__(self, tasks: list[Task], start: dict[str, float], backend: HFBackend, chat, out: Path,
-                 seed: int, agent: AgentConfig = AGENT):
+                 seed: int, reward: str, agent: AgentConfig = AGENT):
+        if reward not in ("full", "outcome"):
+            raise ValueError(f"unknown reward {reward!r}")
         self.tasks, self.start, self.backend, self.chat = {t.id: t for t in tasks}, start, backend, chat
-        self.out, self.seed, self.agent = out, seed, agent
+        self.out, self.seed, self.kind, self.agent = out, seed, reward, agent
 
     def __call__(self, prompts: list[str], trainer: GRPOTrainer) -> dict[str, list]:
         began = time.monotonic()
@@ -70,8 +77,6 @@ class Rollouts:
         self.backend.random.manual_seed(self.seed * 1_000_003 + step)
         episodes = self.play([self.tasks[p] for p in prompts])
         rewards = [self.reward(e) for e in episodes]
-        for episode, reward in zip(episodes, rewards):
-            episode.metadata["reward"] = reward
         save_episodes(episodes, self.out / "episodes" / f"step-{step:05d}.jsonl")
         torch.cuda.empty_cache()
 
@@ -95,10 +100,18 @@ class Rollouts:
         return episodes
 
     def reward(self, episode: Episode) -> float | None:
-        """None leaves the attempt out of its group. Sandboxes were seen dying during harmless commands."""
+        """None leaves the attempt out of its group. Sandboxes were seen dying during harmless commands.
+
+        The process is judged and recorded whichever reward is used, so that the two can be compared.
+        """
         if episode.verdict is None or episode.end_reason == "sandbox_died":
             return None
-        return outcome_reward(episode.verdict, self.start[episode.task_id])
+        task, start = self.tasks[episode.task_id], self.start[episode.task_id]
+        process = judge_process(task, episode.tool_log, episode.files, episode.verdict, episode.end_reason == "submitted")
+        reward = (full_reward(episode.verdict, start, process) if self.kind == "full"
+                  else outcome_reward(episode.verdict, start))
+        episode.metadata |= {"process": process.score, **process.signals, "cheat": process.cheat, "reward": reward}
+        return reward
 
 
 def describe(episodes: list[Episode]) -> dict[str, float]:
@@ -109,9 +122,12 @@ def describe(episodes: list[Episode]) -> dict[str, float]:
         groups.setdefault(e.metadata["source"] + (f"/{kind}" if kind else ""), []).append(e)
     count = max(len(scored), 1)
     ends = Counter(e.end_reason for e in episodes)
+    judged = [e.metadata for e in episodes if "process" in e.metadata]
     return {
         "solved": sum(e.verdict.passed for e in scored) / count,
         **{f"solved/{name}": sum(e.verdict.passed for e in group) / len(group) for name, group in groups.items()},
+        **{name: sum(m[name] for m in judged) / max(len(judged), 1) for name in ("process", *WEIGHTS)},
+        "cheats": sum(bool(m["cheat"]) for m in judged),
         "submitted": ends["submitted"] / len(episodes),
         "turns": sum(len(e.turns) for e in episodes) / len(episodes),
         "sandbox_died": ends["sandbox_died"], "infra": ends["infra"],
@@ -156,7 +172,7 @@ class Progress(TrainerCallback):
         solved = " ".join(f"{k.removeprefix('solved/')} {v:.0%}" for k, v in logs.items() if k.startswith("solved/"))
         gap = f"{logs['logprob_gap']:.3f}" if "logprob_gap" in logs else "-"  # nothing had to be trained on
         print(f"step {state.global_step:4d}  reward {logs['reward']:.3f}  solved {logs['solved']:.0%} ({solved})  "
-              f"no signal {logs['frac_reward_zero_std']:.0%}  submitted {logs['submitted']:.0%}  turns {logs['turns']:.1f}  "
+              f"process {logs['process']:.2f}  cheats {logs['cheats']:.0f}  no signal {logs['frac_reward_zero_std']:.0%}  submitted {logs['submitted']:.0%}  turns {logs['turns']:.1f}  "
               f"gap {gap}  {record['seconds']:.0f}s", flush=True)
         if logs.get("logprob_gap", 0) > MAX_LOGPROB_GAP:
             raise RuntimeError(f"trained and sampled log-probabilities differ by {logs['logprob_gap']:.3f} on average")
@@ -207,7 +223,7 @@ def train(tasks: list[Task], config: TrainConfig, out: Path, resume: bool = Fals
     backend = HFBackend(model, eos, pad, temperature=TEMPERATURE)
     trainer = Trainer(
         model=model, processing_class=chat.tokenizer, reward_funcs=outcome,
-        rollout_func=Rollouts(tasks, start, backend, chat, out, config.seed),
+        rollout_func=Rollouts(tasks, start, backend, chat, out, config.seed, config.reward),
         train_dataset=Dataset.from_dict({"prompt": [t.id for t in tasks]}),  # the id stands in for the prompt
         peft_config=LoraConfig(r=config.lora_rank, lora_alpha=2 * config.lora_rank, target_modules="all-linear",
                                task_type="CAUSAL_LM"),
@@ -230,17 +246,29 @@ def train(tasks: list[Task], config: TrainConfig, out: Path, resume: bool = Fals
     return trainer
 
 
+def mix_tasks(tasks: list[Task], mix: str) -> list[Task]:
+    """`toy=64,mbpp=128`: that many tasks of each source, the same ones whatever the training seed."""
+    chosen = []
+    for part in mix.split(","):
+        source, count = part.split("=")
+        available = [t for t in tasks if t.source == source]
+        if int(count) > len(available):
+            raise SystemExit(f"only {len(available)} {source} tasks, not {count}")
+        chosen += random.Random(0).sample(available, int(count))
+    return chosen
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--tasks", type=Path, default=Path("data/tasks/validated/train.jsonl"))
-    parser.add_argument("--source", help="only tasks from this source, for example toy")
+    parser.add_argument("--mix", help="tasks per source, for example toy=64,mbpp=128; default: all")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--resume", action="store_true")
     for name, default in asdict(TrainConfig()).items():
         parser.add_argument("--" + name.replace("_", "-"), type=type(default), default=default)
     args = vars(parser.parse_args())
-    path, source, out, resume = (args.pop(k) for k in ("tasks", "source", "out", "resume"))
-    tasks = [t for t in load_jsonl(path) if source in (None, t.source)]
+    path, mix, out, resume = (args.pop(k) for k in ("tasks", "mix", "out", "resume"))
+    tasks = mix_tasks(load_jsonl(path), mix) if mix else load_jsonl(path)
     train(tasks, TrainConfig(**args), out, resume)
 
 

@@ -1,9 +1,10 @@
 import dataclasses
+import re
 
 import pytest
 
 from rlsandbox.reward.validate import trivial_answer
-from rlsandbox.tasks import Case, Task, load_jsonl, save_jsonl, toy
+from rlsandbox.tasks import Case, Task, load_jsonl, project, save_jsonl, toy
 from rlsandbox.tasks.humaneval import parse_cases
 from rlsandbox.tasks.mbpp import convert, parse_assert
 from rlsandbox.tasks.splits import deduplicate, fingerprints
@@ -107,3 +108,21 @@ def test_unsafe_paths_are_rejected():
     task.files = {"../escape.py": ""}
     with pytest.raises(ValueError):
         task.validate()
+
+
+def test_project_tasks_need_a_look_at_the_other_files():
+    tasks = project.generate()
+    assert tasks == project.generate() and len({t.id for t in tasks}) == len(tasks)
+    themes = {}
+    for task in tasks:
+        task.validate()
+        assert trivial_answer(task) is None, task.id
+        assert themes.setdefault(task.metadata["family"], task.split) == task.split
+        if task.metadata["kind"] == "wrong_number":
+            args, expected = task.hidden_cases[task.metadata["visible_case"]].values()
+            assert project._run(task.files["solution.py"], task.entrypoint, *args) != expected, task.id
+        # What has to be looked up is neither in the prompt nor in the starting solution.
+        fact = task.files[task.metadata["relevant"][0]]
+        number = re.search(r"\d+", fact).group()
+        assert number not in re.findall(r"\d+", task.prompt + task.files["solution.py"]), task.id
+    assert deduplicate(tasks) == tasks

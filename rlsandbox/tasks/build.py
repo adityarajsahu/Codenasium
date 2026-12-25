@@ -4,7 +4,7 @@ import argparse
 from collections import Counter
 from pathlib import Path
 
-from . import humaneval, mbpp, toy
+from . import humaneval, mbpp, project, toy
 from .schema import SPLITS, save_jsonl
 from .splits import deduplicate
 
@@ -17,7 +17,7 @@ def main() -> None:
 
     mbpp_tasks, skipped = mbpp.load()
     humaneval_tasks, humaneval_skipped = humaneval.load()
-    tasks = toy.generate(args.seed) + mbpp_tasks + humaneval_tasks
+    tasks = toy.generate(args.seed) + project.generate(args.seed) + mbpp_tasks + humaneval_tasks
     for task in tasks:
         task.validate()
     unique = deduplicate(tasks)
