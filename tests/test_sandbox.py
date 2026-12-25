@@ -1,13 +1,16 @@
-"""These need Docker, gVisor and the python:3.12-slim image; they are skipped without Docker."""
+"""These need Docker, gVisor and the pinned Python image; they are skipped without Docker."""
 
 import dataclasses
 import json
 import subprocess
+import uuid
 
 import pytest
 
 from rlsandbox.sandbox import DockerSandbox, Limits, SandboxError, Toolbox, sweep
+from rlsandbox.sandbox import docker as sandbox_docker
 from rlsandbox.tasks import toy
+from rlsandbox.tasks.schema import DEFAULT_IMAGE
 
 
 def docker(*args):
@@ -96,6 +99,46 @@ def test_a_dead_sandbox_is_a_result_not_an_exception():
     with DockerSandbox() as sandbox:
         docker("kill", sandbox.name)
         assert sandbox.run("echo ok").sandbox_died
+
+
+def test_exceeding_the_sandbox_memory_cap_is_a_result():
+    # Each process stays under its own limit; together they exceed the container's.
+    hog = "import time; b = b'x' * (300 << 20); time.sleep(5)"
+    with DockerSandbox({"hog.py": hog}) as sandbox:
+        assert sandbox.run("for i in 1 2 3; do python3 hog.py & done; wait").sandbox_died
+        assert sandbox.run("echo ok").sandbox_died
+
+
+def test_background_processes_neither_hang_nor_outlive_a_command():
+    with DockerSandbox() as sandbox:
+        result = sandbox.run("sleep 77 & setsid sleep 77 & echo hi")
+        assert result.output.strip() == "hi" and not result.timed_out
+        assert "77" not in sandbox.run("cat /proc/[0-9]*/cmdline | tr '\\0' ' '").output
+        sandbox.run("kill -9 -1")
+        assert not sandbox.run("echo ok").sandbox_died
+
+
+def test_failed_start_and_dead_owners_leave_nothing_behind(monkeypatch):
+    real = sandbox_docker._docker
+
+    def slow_run(*args, **kwargs):
+        result = real(*args, **kwargs)
+        if args[0] == "run":
+            raise SandboxError("docker run timed out")
+        return result
+
+    monkeypatch.setattr(sandbox_docker, "_docker", slow_run)
+    failed = DockerSandbox()
+    with pytest.raises(SandboxError):
+        failed.__enter__()
+    monkeypatch.undo()
+    assert docker("inspect", failed.name).returncode != 0
+
+    name = f"rlsandbox-orphan-{uuid.uuid4().hex[:8]}"
+    docker("run", "-d", "--name", name, "--runtime=runsc", "--network=none", "--label", "rlsandbox",
+           "--label", "rlsandbox.owner=999999999", DEFAULT_IMAGE, "sleep", "60")
+    sweep()
+    assert docker("inspect", name).returncode != 0
 
 
 def test_missing_runtime_fails_closed():

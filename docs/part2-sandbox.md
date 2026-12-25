@@ -3,7 +3,7 @@
 One gVisor container per attempt (`rlsandbox/sandbox/docker.py`), with five tools on top
 (`tools.py`): `list_files`, `read_file`, `write_file`, `run_command`, `submit`.
 
-Needs the image locally: `docker pull python:3.12-slim`. Sandboxes start with `--pull=never`.
+Needs the image locally: `docker pull` the `DEFAULT_IMAGE` in `rlsandbox/tasks/schema.py` (pinned by digest). Sandboxes start with `--pull=never`.
 
 ## Isolation
 
@@ -16,6 +16,8 @@ Only `task.files` may be copied in, never the reference or the hidden cases.
 - `docker cp` fails with a read-only root and tmpfs, so files go through `docker exec` and stdin.
 - Reaching the container's pid or memory cap kills the whole sandbox. Lower `ulimit`s are set on each
   model command, so a fork bomb or a memory hog normally gets an ordinary error instead.
+- Processes left running by a command are killed when it returns. The container's main process has a
+  separate user, so the model cannot kill it.
 - A command can stop the in-container `timeout`, so the host has a second deadline that destroys the container.
 
 ## Results and errors
@@ -37,3 +39,13 @@ Only `task.files` may be copied in, never the reference or the hidden cases.
 
 RAM is the drop in the host's available memory while idle, so it is approximate. No warm pool for now.
 Limits are per sandbox: 64 sandboxes using their full 512 MB would not fit in this machine's memory.
+
+The table is from a single run with the GPU idle, taken before leftover-process cleanup added one more
+short `exec` per command.
+
+## Carry forward
+
+- `sandbox_died` covers deaths caused by the model and by the host. Host-caused ones must be retried or
+  dropped before training scores them (part 6).
+- The host deadline is the command timeout plus 5 s. Re-measure latency with the GPU busy (part 4).
+- The 384 MB per-process limit is on address space, which may break threaded numeric libraries later.

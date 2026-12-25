@@ -16,8 +16,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
+from ..tasks.schema import DEFAULT_IMAGE
+
 LABEL = "rlsandbox"
 WORKSPACE = "/workspace"
+# The container's main process has its own user, so model commands cannot kill it and
+# `kill -9 -1` as the model's user clears exactly what the model left running.
+MAIN_USER = "1001:1001"
 USER = "1000:1000"
 # Applied to every model command. An unprivileged process cannot raise these again.
 WRAPPER = 'ulimit -u "$1"; ulimit -v "$2"; exec bash -c "$3"'
@@ -119,7 +124,7 @@ class DockerSandbox:
     def __init__(
         self,
         files: Mapping[str, str] | None = None,
-        image: str = "python:3.12-slim",
+        image: str = DEFAULT_IMAGE,
         limits: Limits = Limits(),
         runtime: str = "runsc",
     ):
@@ -131,24 +136,23 @@ class DockerSandbox:
     def __enter__(self) -> "DockerSandbox":
         limits = self.limits
         memory = f"{limits.memory_mb}m"
-        started = _docker(
-            "run", "--detach", "--rm", "--init", "--pull=never",
-            "--name", self.name,
-            "--label", LABEL, "--label", f"{LABEL}.owner={os.getpid()}",
-            # No fallback: an unknown runtime makes `docker run` fail.
-            f"--runtime={self.runtime}",
-            "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-            f"--user={USER}", f"--memory={memory}", f"--memory-swap={memory}",
-            f"--cpus={limits.cpus}", f"--pids-limit={limits.sandbox_pids}",
-            f"--tmpfs={WORKSPACE}:rw,size={limits.workspace_mb}m,uid=1000,gid=1000,mode=700",
-            f"--tmpfs=/tmp:rw,size={limits.tmp_mb}m,mode=1777",
-            f"--workdir={WORKSPACE}", "--env=HOME=/tmp", "--env=PYTHONDONTWRITEBYTECODE=1",
-            self.image, "sleep", str(limits.lifetime_s),
-        )
-        if started.returncode != 0:
-            self.close()
-            raise SandboxError(f"could not start sandbox: {started.stderr.strip()}")
-        try:
+        try:  # any failure, including a slow `docker run`, must not leave a container behind
+            started = _docker(
+                "run", "--detach", "--rm", "--init", "--pull=never",
+                "--name", self.name,
+                "--label", LABEL, "--label", f"{LABEL}.owner={os.getpid()}",
+                # No fallback: an unknown runtime makes `docker run` fail.
+                f"--runtime={self.runtime}",
+                "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                f"--user={MAIN_USER}", f"--memory={memory}", f"--memory-swap={memory}",
+                f"--cpus={limits.cpus}", f"--pids-limit={limits.sandbox_pids}",
+                f"--tmpfs={WORKSPACE}:rw,size={limits.workspace_mb}m,uid=1000,gid=1000,mode=700",
+                f"--tmpfs=/tmp:rw,size={limits.tmp_mb}m,mode=1777",
+                "--workdir=/", "--env=HOME=/tmp", "--env=PYTHONDONTWRITEBYTECODE=1",
+                self.image, "sleep", str(limits.lifetime_s),
+            )
+            if started.returncode != 0:
+                raise SandboxError(f"could not start sandbox: {started.stderr.strip()}")
             for path, content in self.files.items():
                 result = self.write(path, content)
                 if result.exit_code != 0:
@@ -172,7 +176,8 @@ class DockerSandbox:
         capture = _Capture(output_bytes or self.limits.output_bytes)
         started = time.monotonic()
         process = subprocess.Popen(
-            ["docker", "exec", "--interactive", self.name, "timeout", "-s", "KILL", str(timeout), *argv],
+            ["docker", "exec", "--interactive", f"--user={USER}", f"--workdir={WORKSPACE}", self.name,
+             "timeout", "-s", "KILL", str(timeout), *argv],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
 
@@ -216,12 +221,15 @@ class DockerSandbox:
         return False
 
     def run(self, command: str, timeout: float | None = None) -> ExecResult:
-        """Run a shell command as the model would."""
+        """Run a shell command as the model would. Processes it leaves behind are killed."""
         limits = self.limits
-        return self._exec(
+        result = self._exec(
             ["bash", "-c", WRAPPER, "run", str(limits.processes), str(limits.process_memory_mb * 1024), command],
             timeout=timeout,
         )
+        # Otherwise strays would use up the process limit of later commands.
+        self._exec(["bash", "-c", "kill -9 -1"])
+        return result
 
     def write(self, path: str, content: str) -> ExecResult:
         script = 'mkdir -p -- "$(dirname -- "$1")" && cat > "$1"'
