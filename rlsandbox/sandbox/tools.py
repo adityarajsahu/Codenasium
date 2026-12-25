@@ -59,7 +59,7 @@ class Toolbox:
 
     def _dispatch(self, name: str, arguments: object) -> ExecResult:
         if not isinstance(name, str) or name not in PARAMETERS:
-            raise ValueError(f"unknown tool {name!r}")
+            raise ValueError(f"unknown tool {name!r}; the tools are {', '.join(PARAMETERS)}")
         if not isinstance(arguments, dict) or set(arguments) != PARAMETERS[name]:
             raise ValueError(f"{name} takes exactly these arguments: {sorted(PARAMETERS[name])}")
         if not all(isinstance(value, str) for value in arguments.values()):

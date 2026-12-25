@@ -80,8 +80,8 @@ class HFBackend:
         with torch.no_grad():
             for _ in range(max_new_tokens):
                 out = self.model(input_ids=ids, attention_mask=mask, position_ids=positions,
-                                 past_key_values=cache, use_cache=True, logits_to_keep=1)
-                cache = out.past_key_values
+                                 cache=cache, use_cache=True, logits_to_keep=1)
+                cache = out.cache
                 logps = (out.logits[:, -1].float() / (self.temperature or 1.0)).log_softmax(-1)
                 if self.temperature:
                     ids = torch.multinomial(logps.exp(), 1, generator=self.random)

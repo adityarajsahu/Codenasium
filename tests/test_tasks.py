@@ -1,3 +1,5 @@
+import dataclasses
+
 import pytest
 
 from rlsandbox.reward.validate import trivial_answer
@@ -20,6 +22,8 @@ def test_toy_references_pass_and_starting_files_fail():
         assert passes(task, task.reference["solution.py"]), task.id
         assert not passes(task, task.files["solution.py"]), task.id
         assert trivial_answer(task) is None, task.id
+        shown = dataclasses.replace(task, hidden_cases=[task.hidden_cases[task.metadata["visible_case"]]])
+        assert not passes(shown, task.files["solution.py"]), task.id
 
 
 def test_toy_generation_is_deterministic_and_splits_do_not_leak():

@@ -21,6 +21,14 @@ FALLBACK_TOOLS = (
     "\n\nYou can call these tools:\n{tools}\n\nTo call one, reply with a JSON object inside tags:\n"
     '<tool_call>\n{{"name": "read_file", "arguments": {{"path": "solution.py"}}}}\n</tool_call>'
 )
+# A worked example, shown before the task. Without it a 0.5B model calls the task's function as a tool.
+DEMO_TASK = "Write a function `double(x)` in solution.py. It should return x times two."
+DEMO = [  # (tool, arguments, result)
+    ("read_file", {"path": "solution.py"}, "def double(x):\n    pass"),
+    ("write_file", {"path": "solution.py", "content": "def double(x):\n    return x * 2\n"}, "written"),
+    ("run_command", {"command": "python3 test_solution.py"}, "ok"),
+    ("submit", {}, ""),
+]
 REPLY, RESULT = "@@REPLY@@", "@@RESULT{}@@"
 
 
@@ -63,10 +71,12 @@ def describe(result: ToolResult) -> str:
 
 
 class ChatFormat:
-    def __init__(self, tokenizer, eos_ids: list[int] | None = None, max_tool_tokens: int = 400):
+    def __init__(self, tokenizer, eos_ids: list[int] | None = None, max_tool_tokens: int = 400,
+                 demo: bool = True, show_files: bool = False):
         self.tokenizer = tokenizer
         self.eos_ids = list(eos_ids or [tokenizer.eos_token_id])
         self.max_tool_tokens = max_tool_tokens
+        self.demo, self.show_files = demo, show_files
         self.control = sorted((t.content for t in tokenizer.added_tokens_decoder.values() if len(t.content) > 1),
                               key=len, reverse=True)
         self.native = self._supports_tools()
@@ -110,14 +120,27 @@ class ChatFormat:
         return f"{head}\n... [{len(ids) - 2 * half} tokens omitted] ...\n{tail}"
 
     def start(self, task: Task) -> list[int]:
+        """Tokens of the prompt: instructions, the worked example and the task."""
         prompt = self.neutral(task.prompt)
+        if self.show_files:
+            prompt += "".join(f"\n\n{name}:\n```\n{self.neutral(text)}```" for name, text in task.files.items())
+        turns = []
+        if self.demo:
+            turns.append(("user", DEMO_TASK))
+            for name, arguments, result in DEMO:
+                call = json.dumps({"name": name, "arguments": arguments})
+                turns += [("assistant", f"<tool_call>\n{call}\n</tool_call>"), ("tool", result)]
+            turns.pop()  # nothing follows submit
+        turns.append(("user", prompt))
         if self.native:
-            messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]
+            messages = [{"role": "system", "content": SYSTEM}] + [{"role": r, "content": c} for r, c in turns]
             return self._encode(self._render(messages, tools=TOOL_SCHEMAS))
+        # Not every template accepts a system or tool message, so only user and assistant are used.
+        messages = [{"role": "assistant" if r == "assistant" else "user",
+                     "content": f"<tool_response>\n{c}\n</tool_response>" if r == "tool" else c} for r, c in turns]
         tools = "\n".join(json.dumps(schema["function"]) for schema in TOOL_SCHEMAS)
-        # Not every template accepts a system message, so everything goes in the first user message.
-        content = f"{SYSTEM}{FALLBACK_TOOLS.format(tools=tools)}\n\nTask: {prompt}"
-        return self._encode(self._render([{"role": "user", "content": content}]))
+        messages[0]["content"] = f"{SYSTEM}{FALLBACK_TOOLS.format(tools=tools)}\n\nTask: {messages[0]['content']}"
+        return self._encode(self._render(messages))
 
     def reply(self, results: list[str], ended: bool, role: str = "tool") -> list[int]:
         """Tokens to append after a model turn. `ended` is False if the turn was cut before its end token."""

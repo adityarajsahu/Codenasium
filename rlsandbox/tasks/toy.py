@@ -72,7 +72,11 @@ def generate(seed: int = 0) -> list[Task]:
             roll = random.Random(f"{seed}:split:{name}").random()
             split = "train" if roll < 0.70 else "validation" if roll < 0.85 else "test"
 
-            shown = inputs[-1]
+            # The shown example must fail on the buggy version, or it would say there is nothing to fix.
+            buggy: dict = {}
+            exec(_solution(name, param, bad.format(k=k)), buggy)
+            visible_case = max(i for i, v in enumerate(inputs) if buggy[name](v) != namespace[name](v))
+            shown = inputs[visible_case]
             visible = f"from solution import {name}\n\nassert {name}({shown!r}) == {namespace[name](shown)!r}\nprint('ok')\n"
             task_text = description.format(k=k)
             variants = {
@@ -91,6 +95,6 @@ def generate(seed: int = 0) -> list[Task]:
                     files={"solution.py": start, "test_solution.py": visible},
                     hidden_cases=cases, reference={"solution.py": reference},
                     metadata={"family": family, "kind": kind, "licence": "generated",
-                              "visible_case": len(cases) - 1},
+                              "visible_case": visible_case},
                 ))
     return tasks

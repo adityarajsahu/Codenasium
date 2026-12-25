@@ -73,6 +73,8 @@ def main() -> None:
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--concurrency", type=int, default=AgentConfig.concurrency)
     parser.add_argument("--max-turns", type=int, default=AgentConfig.max_turns)
+    parser.add_argument("--no-demo", action="store_true", help="leave out the worked example")
+    parser.add_argument("--show-files", action="store_true", help="put the starting files in the prompt")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
@@ -81,6 +83,7 @@ def main() -> None:
     random.Random(args.seed).shuffle(tasks)
     tasks = [t for t in tasks[: args.limit] for _ in range(args.attempts)]
     model, chat, eos, pad = load_model(args.model)
+    chat.demo, chat.show_files = not args.no_demo, args.show_files
     backend = HFBackend(model, eos, pad, temperature=args.temperature, seed=args.seed)
     config = AgentConfig(concurrency=args.concurrency, max_turns=args.max_turns)
 
