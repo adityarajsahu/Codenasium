@@ -225,3 +225,6 @@ __marimo__/
 # Local run outputs
 runs/
 data/
+
+# Editor settings
+.vscode/
