@@ -33,6 +33,19 @@ def test_toy_generation_is_deterministic_and_splits_do_not_leak():
     assert {t.split for t in tasks} == {"train", "validation", "test"}
 
 
+def test_tasks_solvable_without_solving_them_are_flagged():
+    def reason(*cases, shown=0):
+        task = toy.generate()[0]
+        task.hidden_cases, task.metadata = [Case.of(a, e) for a, e in cases], {"visible_case": shown}
+        return trivial_answer(task)
+
+    # Special-casing the shown input and returning a constant would pass both of these.
+    assert reason(((1,), True), ((2,), False), ((3,), False)) == "constant answer"
+    assert reason(((1,), 9), ((2,), 2), ((3,), 3)) == "returns an argument unchanged"
+    assert reason(((1,), 2)) == "no unseen cases"
+    assert reason(((1,), True), ((2,), False), ((3,), True)) is None
+
+
 def test_jsonl_round_trip_keeps_tuples_and_sets(tmp_path):
     task = toy.generate()[0]
     task.hidden_cases = [Case.of(((1, 2),), {3})]

@@ -20,8 +20,9 @@ Results that are not plain values fail.
 
 ## Limits and failures
 
-- 3 s per case and 9 s for all cases. The slowest accepted reference case took 0.16 s with 24 at once.
+- 3 s per case and 9 s for all cases. The slowest accepted reference case took 0.14 s with 24 at once.
 - If the sandbox dies, the attempt is retried once in a new one and then fails.
+  That case has `Verdict.failure == "sandbox died"`; training (part 6) should drop it, not score it.
 - `SandboxError` means Docker failed. It propagates and must not be scored.
 
 ## What this does not stop
@@ -32,19 +33,22 @@ have only two unseen cases, so a wrong solution can pass by luck, especially whe
 ## Task validation
 
 `python -m rlsandbox.reward.validate` writes the usable tasks to `data/tasks/validated/`, which later
-stages load. It runs each reference three times and drops 13 of 1478 tasks:
+stages load. It runs each reference three times and drops 85 of 1478 tasks, all from MBPP:
 
 | reason | tasks |
 |---|---|
-| a constant answer passes | 7 |
-| returning an argument unchanged passes | 5 |
+| a constant passes every unseen case | 72 |
+| returning an argument unchanged passes every unseen case | 12 |
 | reference fails (`mbpp/123` is too slow) | 1 |
 
 | split | toy | MBPP | total |
 |---|---|---|---|
-| train | 392 | 357 | 749 |
-| validation | 70 | 88 | 158 |
-| test | 70 | 488 | 558 |
+| train | 392 | 328 | 720 |
+| validation | 70 | 83 | 153 |
+| test | 70 | 450 | 520 |
+
+Only unseen cases count for the first two, because a cheat can special-case the one it was shown.
+MBPP scores on this subset are not comparable with published MBPP scores.
 
 A full run takes about 10 minutes; results are cached per task, and the cache resets when the verifier changes.
 

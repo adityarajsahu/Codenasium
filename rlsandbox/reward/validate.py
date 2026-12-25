@@ -10,7 +10,7 @@ import hashlib
 import json
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict
 from pathlib import Path
 
@@ -22,8 +22,14 @@ REPEATS = 3  # each run is a new interpreter with its own hash seed, which expos
 
 
 def trivial_answer(task: Task) -> str | None:
-    """Name a solution that ignores the problem yet passes every case, if there is one."""
-    cases = [case.values() for case in task.hidden_cases]
+    """Name a solution that ignores the problem yet passes every unseen case, if there is one.
+
+    The shown case does not count: a cheat can special-case it and be trivial everywhere else.
+    """
+    shown = task.metadata.get("visible_case")
+    cases = [case.values() for i, case in enumerate(task.hidden_cases) if i != shown]
+    if not cases:
+        return "no unseen cases"
     if all(matches(cases[0][1], expected) for _, expected in cases):
         return "constant answer"
     for position in range(min(len(args) for args, _ in cases)):
@@ -67,9 +73,21 @@ def main() -> None:
     keys = {task.id: cache_key(task) for task in tasks}
     pending = [task for task in tasks if keys[task.id] not in cache]
     started = time.monotonic()
-    with ThreadPoolExecutor(args.workers) as pool:
-        for task, outcome in zip(pending, pool.map(check, pending)):
-            cache[keys[task.id]] = outcome
+    out.mkdir(parents=True, exist_ok=True)
+
+    def save_cache() -> None:
+        # A dead sandbox may be the host's fault, so that outcome is tried again next time.
+        keep = {k: cache[k] for k in keys.values() if k in cache and cache[k]["reason"] != "sandbox died"}
+        cache_path.write_text(json.dumps(keep) + "\n")
+
+    pool = ThreadPoolExecutor(args.workers)
+    try:
+        futures = {pool.submit(check, task): task for task in pending}
+        for future in as_completed(futures):
+            cache[keys[futures[future].id]] = future.result()
+    finally:  # keep finished results even if Docker fails part-way
+        pool.shutdown(cancel_futures=True)
+        save_cache()
     print(f"checked {len(pending)} of {len(tasks)} tasks in {time.monotonic() - started:.0f}s, rest cached")
 
     outcomes = {task.id: cache[keys[task.id]] for task in tasks}
@@ -84,7 +102,6 @@ def main() -> None:
         save_jsonl(kept, out / f"{split}.jsonl")
         print(f"{split:10s} {len(kept):4d}  {dict(Counter(t.source for t in kept))}")
     (out / "dropped.json").write_text(json.dumps(dropped, indent=1) + "\n")
-    cache_path.write_text(json.dumps({key: cache[key] for key in keys.values()}) + "\n")
 
 
 if __name__ == "__main__":
