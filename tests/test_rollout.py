@@ -37,12 +37,12 @@ def call(name, **arguments):
 class Scripted:
     """Plays a fixed list of replies per task, found by the task's prompt."""
 
-    def __init__(self, scripts):  # [(task, [reply, ...])]
-        self.scripts = scripts
+    def __init__(self, scripts, pause_every=None):  # [(task, [reply, ...])]
+        self.scripts, self.pause_every = scripts, pause_every
 
-    def generate(self, contexts, max_new_tokens):
+    def generate(self, contexts, limits):
         generations = []
-        for ids in contexts:
+        for ids, limit in zip(contexts, limits):
             text = TOKENIZER.decode(ids)
             replies = next(r for task, r in self.scripts if task.prompt in text)
             reply = replies[min(text.count("<|im_start|>assistant") - 1, len(replies) - 1)]
@@ -52,8 +52,12 @@ class Scripted:
                 tokens = TOKENIZER.encode(reply)
             else:
                 tokens = TOKENIZER.encode(reply + "<|im_end|>")
-            finish = "stop" if len(tokens) <= max_new_tokens else "length"
-            tokens = tokens[:max_new_tokens]
+            if self.pause_every:  # play only the next few tokens of the turn
+                start = max(i for i, t in enumerate(ids) if t == TOKENIZER.convert_tokens_to_ids("<|im_start|>"))
+                tokens = tokens[len(ids) - start - 3 :]  # 3 = <|im_start|>, assistant, newline
+                limit = min(limit, self.pause_every)
+            finish = "stop" if len(tokens) <= limit else "paused" if self.pause_every else "length"
+            tokens = tokens[:limit]
             generations.append(Generation(tokens, [-0.5] * len(tokens), finish))
         return generations
 
@@ -154,6 +158,18 @@ def test_scripted_solution_passes_and_tokens_match_the_template(tmp_path):
     save_episodes([episode], tmp_path / "e.jsonl")
     assert load_episodes(tmp_path / "e.jsonl") == [episode]
     assert as_trl([episode])["env_mask"] == [episode.env_mask]
+
+
+@needs_docker
+def test_turns_generated_in_pieces_give_the_same_episode():
+    task = TASKS[0]
+    script = [(task, ["Fixing. " + call("write_file", path="solution.py", content=task.reference["solution.py"]),
+                      call("submit")])]
+    config = AgentConfig(concurrency=1, verifiers=1)
+    (whole,), (pieces,) = (run_episodes([task], Scripted(script, pause), CHAT, config) for pause in (None, 7))
+    assert pieces.verdict.passed and len(pieces.turns) == 2
+    for name in ("completion_ids", "env_mask", "logprobs", "turns", "end_reason"):
+        assert getattr(pieces, name) == getattr(whole, name)
 
 
 @needs_docker

@@ -5,9 +5,15 @@ import pytest
 torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
 
+from rlsandbox.rollout import backend as backend_module  # noqa: E402
 from rlsandbox.rollout.backend import HFBackend  # noqa: E402
 
 EOS = 5
+
+
+@pytest.fixture(autouse=True)
+def no_pausing(monkeypatch):
+    monkeypatch.setattr(backend_module, "PAUSE_AFTER", 10**9)
 
 
 @pytest.fixture(scope="module")
@@ -33,7 +39,7 @@ CONTEXTS = [[7], [1, 2, 3, 4, 6, 8, 9], list(range(10, 39)), [3, 3], [0, 0, 9]]
 @pytest.mark.parametrize("temperature", [1.0, 0.7])
 def test_logprobs_match_a_full_forward_pass_for_uneven_batches(model, temperature):
     backend = HFBackend(model, [EOS], pad_id=0, temperature=temperature)
-    generations = backend.generate(CONTEXTS * 8, max_new_tokens=60)
+    generations = backend.generate(CONTEXTS * 8, [60] * 40)
     finishes = {g.finish for g in generations}
     assert finishes == {"stop", "length"}  # so dropping finished rows is exercised
     for context, g in zip(CONTEXTS * 8, generations):
@@ -46,31 +52,44 @@ def test_logprobs_match_a_full_forward_pass_for_uneven_batches(model, temperatur
 
 def test_samples_follow_the_raw_distribution(model):
     context = [1, 2, 3]
-    generations = HFBackend(model, [EOS], pad_id=0).generate([context] * 20_000, max_new_tokens=1)
+    generations = HFBackend(model, [EOS], pad_id=0).generate([context] * 20_000, [1] * 20_000)
     counts = torch.bincount(torch.tensor([g.tokens[0] for g in generations]), minlength=40) / 20_000
     expected = teacher_forced(model, context, [0], 1.0)[0].exp()
     assert (counts - expected).abs().max() < 0.015
 
 
 def test_greedy_is_independent_of_batching_and_seeds_reproduce(model):
-    alone = [HFBackend(model, [EOS], 0, temperature=0).generate([c], 20)[0].tokens for c in CONTEXTS]
-    small_chunks = HFBackend(model, [EOS], 0, temperature=0, max_batch_tokens=60).generate(CONTEXTS, 20)
+    alone = [HFBackend(model, [EOS], 0, temperature=0).generate([c], [20])[0].tokens for c in CONTEXTS]
+    small_chunks = HFBackend(model, [EOS], 0, temperature=0, max_batch_tokens=60).generate(CONTEXTS, [20] * 5)
     assert [g.tokens for g in small_chunks] == alone
-    first, second = (HFBackend(model, [EOS], 0, seed=3).generate(CONTEXTS, 20) for _ in range(2))
+    first, second = (HFBackend(model, [EOS], 0, seed=3).generate(CONTEXTS, [20] * 5) for _ in range(2))
     assert first == second
 
 
 def test_out_of_memory_splits_the_batch(model, monkeypatch):
     backend = HFBackend(model, [EOS], 0, temperature=0)
-    expected = [g.tokens for g in backend.generate(CONTEXTS, 10)]
+    expected = [g.tokens for g in backend.generate(CONTEXTS, [10] * 5)]
     real, sizes = backend._sample, []
 
-    def limited(contexts, max_new_tokens):
+    def limited(contexts, limits):
         sizes.append(len(contexts))
         if len(contexts) > 2:
             raise torch.OutOfMemoryError
-        return real(contexts, max_new_tokens)
+        return real(contexts, limits)
 
     monkeypatch.setattr(backend, "_sample", limited)
-    assert [g.tokens for g in backend.generate(CONTEXTS, 10)] == expected
+    assert [g.tokens for g in backend.generate(CONTEXTS, [10] * 5)] == expected
     assert sizes[0] == 5 and max(sizes[-2:]) <= 2
+
+
+def test_paused_rows_continue_exactly_where_they_stopped(model, monkeypatch):
+    greedy = HFBackend(model, [EOS], 0, temperature=0)
+    limits = [3, 4, 5, 40, 6]
+    whole = greedy.generate(CONTEXTS, limits)
+    assert [len(g.tokens) for g in whole if g.finish == "length"] == [n for n, g in zip(limits, whole) if g.finish == "length"]
+    monkeypatch.setattr(backend_module, "PAUSE_AFTER", 8)
+    first = greedy.generate(CONTEXTS, limits)
+    assert first[3].finish == "paused" and [g.finish for i, g in enumerate(first) if i != 3].count("paused") == 0
+    rest = greedy.generate([CONTEXTS[3] + first[3].tokens], [40 - len(first[3].tokens)])[0]
+    assert first[3].tokens + rest.tokens == whole[3].tokens and rest.finish == whole[3].finish
+    assert torch.allclose(torch.tensor(first[3].logprobs + rest.logprobs), torch.tensor(whole[3].logprobs), atol=1e-4)

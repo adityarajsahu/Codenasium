@@ -14,6 +14,7 @@ from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
+from ..sandbox import sweep
 from ..tasks import SPLITS, load_jsonl
 from .agent import AgentConfig, run_episodes
 from .backend import HFBackend
@@ -87,6 +88,7 @@ def main() -> None:
     backend = HFBackend(model, eos, pad, temperature=args.temperature, seed=args.seed)
     config = AgentConfig(concurrency=args.concurrency, max_turns=args.max_turns)
 
+    sweep()  # containers left by runs that were killed
     timings: dict[str, float] = {}
     started = time.monotonic()
     episodes = run_episodes(tasks, backend, chat, config, timings)

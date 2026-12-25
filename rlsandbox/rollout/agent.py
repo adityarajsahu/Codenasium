@@ -33,14 +33,29 @@ class _Attempt:
         self.sandbox = DockerSandbox(task.files, image=task.image, limits=config.limits)
         self.tools = Toolbox(self.sandbox)
         self.idle = 0
+        self.partial = Generation([], [], "paused")  # the current turn so far
         self.started = time.monotonic()
         # The first generation does not need the sandbox, so it starts in the meantime.
         self.ready: Future = pool.submit(self.sandbox.__enter__)
 
+    @property
+    def context(self) -> list[int]:
+        return self.episode.context + self.partial.tokens
+
+    @property
+    def turn_limit(self) -> int:
+        return self.config.max_turn_tokens - len(self.partial.tokens)
+
     def step(self, generation: Generation) -> None:
         """Record a model turn, run its tool calls and append the results, or set the end reason."""
+        turn = Generation(self.partial.tokens + generation.tokens, self.partial.logprobs + generation.logprobs,
+                          generation.finish)
+        if turn.finish == "paused":
+            self.partial = turn
+            return
+        self.partial = Generation([], [], "paused")
         try:
-            self._step(generation)
+            self._step(turn)
         except SandboxError as error:
             self.episode.end_reason, self.episode.error = "infra", str(error)
 
@@ -129,7 +144,7 @@ def run_episodes(tasks: list[Task], backend: Backend, chat: ChatFormat,
                     active.append(attempt)
 
                 started = time.monotonic()
-                generations = backend.generate([a.episode.context for a in active], config.max_turn_tokens)
+                generations = backend.generate([a.context for a in active], [a.turn_limit for a in active])
                 generated = time.monotonic()
                 list(pool.map(_Attempt.step, active, generations))
                 timings["generate"] = timings.get("generate", 0.0) + generated - started

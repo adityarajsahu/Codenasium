@@ -8,11 +8,17 @@ from typing import Protocol
 class Generation:
     tokens: list[int]  # includes the end token when finish is "stop"
     logprobs: list[float]
-    finish: str  # "stop" or "length"
+    finish: str  # "stop", "length", or "paused": unfinished, to be continued with these tokens in the context
 
 
 class Backend(Protocol):
-    def generate(self, contexts: list[list[int]], max_new_tokens: int) -> list[Generation]: ...
+    def generate(self, contexts: list[list[int]], limits: list[int]) -> list[Generation]:
+        """Continue each context by at most `limits[i]` tokens."""
+        ...
+
+
+# A step costs about the same for one row as for many, so a few long turns should not hold up the rest.
+PAUSE_AFTER, PAUSE_SHARE = 32, 0.25
 
 
 class HFBackend:
@@ -34,11 +40,12 @@ class HFBackend:
         self.max_batch_tokens = max_batch_tokens
         self.random = torch.Generator(device=model.device).manual_seed(seed)
 
-    def generate(self, contexts: list[list[int]], max_new_tokens: int) -> list[Generation]:
+    def generate(self, contexts: list[list[int]], limits: list[int]) -> list[Generation]:
+        longest = max(limits)
         order = sorted(range(len(contexts)), key=lambda i: len(contexts[i]))
         chunks: list[list[int]] = []
         for i in order:  # ascending length, so row i sets the padded width of its chunk
-            if chunks and (len(chunks[-1]) + 1) * (len(contexts[i]) + max_new_tokens) <= self.max_batch_tokens:
+            if chunks and (len(chunks[-1]) + 1) * (len(contexts[i]) + longest) <= self.max_batch_tokens:
                 chunks[-1].append(i)
             else:
                 chunks.append([i])
@@ -49,7 +56,7 @@ class HFBackend:
             while chunks:
                 chunk = chunks.pop()
                 try:
-                    sampled = self._sample([contexts[i] for i in chunk], max_new_tokens)
+                    sampled = self._sample([contexts[i] for i in chunk], [limits[i] for i in chunk])
                 except self.torch.OutOfMemoryError:
                     if len(chunk) == 1:
                         raise
@@ -65,7 +72,7 @@ class HFBackend:
             self.model.train(was_training)
         return [results[i] for i in range(len(contexts))]
 
-    def _sample(self, contexts: list[list[int]], max_new_tokens: int) -> list[Generation]:
+    def _sample(self, contexts: list[list[int]], limits: list[int]) -> list[Generation]:
         torch = self.torch
         width = max(map(len, contexts))
         device = self.model.device
@@ -75,10 +82,10 @@ class HFBackend:
         tokens: list[list[int]] = [[] for _ in contexts]
         logprobs: list[list[float]] = [[] for _ in contexts]
         rows = list(range(len(contexts)))  # which context each batch row belongs to
-        done: set[int] = set()
+        finish = ["paused"] * len(contexts)
         cache = None
         with torch.no_grad():
-            for _ in range(max_new_tokens):
+            for step in range(1, max(limits) + 1):
                 out = self.model(input_ids=ids, attention_mask=mask, position_ids=positions,
                                  cache=cache, use_cache=True, logits_to_keep=1)
                 cache = out.cache
@@ -89,13 +96,15 @@ class HFBackend:
                     ids = logps.argmax(-1, keepdim=True)
                 chosen = logps.gather(-1, ids)[:, 0].tolist()
                 for row, token, logp in zip(rows, ids[:, 0].tolist(), chosen):
-                    if row not in done:
+                    if finish[row] == "paused":
                         tokens[row].append(token)
                         logprobs[row].append(logp)
                         if token in self.eos_ids:
-                            done.add(row)
-                keep = [i for i, row in enumerate(rows) if row not in done]
-                if not keep:
+                            finish[row] = "stop"
+                        elif step == limits[row]:
+                            finish[row] = "length"
+                keep = [i for i, row in enumerate(rows) if finish[row] == "paused"]
+                if not keep or (step >= PAUSE_AFTER and len(keep) <= PAUSE_SHARE * len(contexts)):
                     break
                 positions = positions[:, -1:] + 1
                 mask = torch.cat([mask, mask.new_ones(len(rows), 1)], dim=1)
@@ -104,4 +113,4 @@ class HFBackend:
                     ids, mask, positions = ids[index], mask[index], positions[index]
                     cache.batch_select_indices(index)
                     rows = [rows[i] for i in keep]
-        return [Generation(t, p, "stop" if i in done else "length") for i, (t, p) in enumerate(zip(tokens, logprobs))]
+        return [Generation(*row) for row in zip(tokens, logprobs, finish)]
