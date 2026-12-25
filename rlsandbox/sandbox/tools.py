@@ -46,6 +46,13 @@ class Toolbox:
             result = ToolResult(**asdict(self._dispatch(name, arguments)))
         except ValueError as error:  # includes UnicodeEncodeError
             result = ToolResult(f"invalid tool call: {error}", 2, invalid=True)
+        return self._record(name, arguments, started, result)
+
+    def reject(self, reason: str) -> ToolResult:
+        """Log a call that could not even be parsed."""
+        return self._record(None, None, time.time(), ToolResult(f"invalid tool call: {reason}", 2, invalid=True))
+
+    def _record(self, name: object, arguments: object, started: float, result: ToolResult) -> ToolResult:
         self.log.append({"tool": name, "arguments": arguments, "started": started,
                          "duration_s": time.time() - started, **asdict(result)})
         return result
