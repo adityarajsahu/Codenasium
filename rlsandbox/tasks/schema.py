@@ -40,7 +40,7 @@ class Task:
     hidden_cases: list[Case]
     reference: dict[str, str]  # files that solve the task; never shown to the model
     image: str = DEFAULT_IMAGE
-    metadata: dict = field(default_factory=dict)
+    metadata: dict = field(default_factory=dict)  # "visible_case": index of the hidden case also shown
 
     def validate(self) -> None:
         """Raise ValueError if the task is malformed. Does not execute any code."""

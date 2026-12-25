@@ -25,7 +25,14 @@ WORKSPACE = "/workspace"
 MAIN_USER = "1001:1001"
 USER = "1000:1000"
 # Applied to every model command. An unprivileged process cannot raise these again.
-WRAPPER = 'ulimit -u "$1"; ulimit -v "$2"; exec bash -c "$3"'
+WRAPPER = 'ulimit -u "$1"; ulimit -v "$2"; shift 2; exec "$@"'
+SEED = """
+import json, os, sys
+for path, content in json.load(sys.stdin).items():
+    os.makedirs(os.path.dirname("./" + path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        handle.write(content)
+"""
 EXPORT = """
 import json, os, stat, sys
 max_files, max_bytes, files, total = int(sys.argv[1]), int(sys.argv[2]), {}, 0
@@ -153,10 +160,11 @@ class DockerSandbox:
             )
             if started.returncode != 0:
                 raise SandboxError(f"could not start sandbox: {started.stderr.strip()}")
-            for path, content in self.files.items():
-                result = self.write(path, content)
-                if result.exit_code != 0:
-                    raise SandboxError(f"could not seed {path!r}: {result.output}")
+            if self.files:
+                files = json.dumps({check_path(path): content for path, content in self.files.items()})
+                seeded = self._exec(["python3", "-I", "-c", SEED], stdin=files.encode(), timeout=30)
+                if seeded.exit_code != 0:
+                    raise SandboxError(f"could not seed the workspace: {seeded.output}")
         except BaseException:
             self.close()
             raise
@@ -221,11 +229,16 @@ class DockerSandbox:
         return False
 
     def run(self, command: str, timeout: float | None = None) -> ExecResult:
-        """Run a shell command as the model would. Processes it leaves behind are killed."""
+        """Run a shell command as the model would."""
+        return self.run_argv(["bash", "-c", command], timeout=timeout)
+
+    def run_argv(self, argv: list[str], stdin: bytes = b"", timeout: float | None = None,
+                 output_bytes: int | None = None) -> ExecResult:
+        """Run untrusted code under the per-command limits, then kill whatever it left running."""
         limits = self.limits
         result = self._exec(
-            ["bash", "-c", WRAPPER, "run", str(limits.processes), str(limits.process_memory_mb * 1024), command],
-            timeout=timeout,
+            ["bash", "-c", WRAPPER, "run", str(limits.processes), str(limits.process_memory_mb * 1024), *argv],
+            stdin=stdin, timeout=timeout, output_bytes=output_bytes,
         )
         # Otherwise strays would use up the process limit of later commands.
         self._exec(["bash", "-c", "kill -9 -1"])

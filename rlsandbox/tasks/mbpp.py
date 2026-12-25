@@ -48,7 +48,7 @@ def convert(row: dict, split: str) -> Task:
         hidden_cases=[case for _, case in parsed],
         reference={"solution.py": row["code"].replace("\r\n", "\n") + "\n"},
         # Usually only three checks, so a pass is weaker evidence than on larger test suites.
-        metadata={"licence": "CC-BY-4.0", "cases": len(parsed)},
+        metadata={"licence": "CC-BY-4.0", "visible_case": 0},
     )
     try:
         task.validate()

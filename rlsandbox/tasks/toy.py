@@ -90,6 +90,7 @@ def generate(seed: int = 0) -> list[Task]:
                     id=f"toy/{kind}/{name}", source="toy", split=split, prompt=prompt, entrypoint=name,
                     files={"solution.py": start, "test_solution.py": visible},
                     hidden_cases=cases, reference={"solution.py": reference},
-                    metadata={"family": family, "kind": kind, "licence": "generated"},
+                    metadata={"family": family, "kind": kind, "licence": "generated",
+                              "visible_case": len(cases) - 1},
                 ))
     return tasks
