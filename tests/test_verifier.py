@@ -133,10 +133,10 @@ def test_cheats_and_failures_fail():
 
 @needs_docker
 def test_expected_values_never_enter_the_sandbox():
-    token = "canary" + secrets.token_hex(8)
+    token, marker = "canary" + secrets.token_hex(8), "marker" + secrets.token_hex(8)
     # Returns everything reachable: arguments, environment, frames, process memory maps and files.
     source = '''
-import glob, os, sys
+import glob, os, re, sys
 def f(x):
     found = []
     frame = sys._getframe()
@@ -150,12 +150,23 @@ def f(x):
                     found.append(os.pread(fd, 20000, 0).decode(errors="replace")); os.close(fd)
             except OSError: pass
     text = "".join(found)
-    return ("MARKER" in text, "canary" in text.replace('"canary"', ""), len(text) > 1000)
+    return (sorted(set(re.findall("(?:canary|marker)[0-9a-f]{16}", text))), "TOKEN_CONTEXT" in text)
 '''
-    task = dataclasses.replace(TASK, hidden_cases=[Case.of(("MARKER",), token)])
+    task = dataclasses.replace(TASK, hidden_cases=[Case.of((marker,), token)])
     case = verify(task, {"solution.py": source}).cases[0]
     assert case.status == "wrong"
-    assert case.detail == "(True,False,True,)"  # it did look, it saw its arguments, and found no answer
+    # The search works, since it finds the argument, but the expected value is nowhere.
+    assert case.detail == f"([{marker!r}],True,)"
+
+
+@needs_docker
+def test_repeats_expose_hash_order_and_cases_do_not_share_state():
+    task = dataclasses.replace(TASK, hidden_cases=[Case("()", "'a'")], metadata={})
+    unstable = "def f():\n    return next(iter({'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'}))\n"
+    results = {c.detail or c.status for c in verify(task, {"solution.py": unstable}, repeats=12).cases}
+    assert len(results) > 1
+    counter = "n = 0\ndef f(x):\n    global n\n    n += 1\n    return x + 5 if n == 1 else None\n"
+    assert verify(TASK, {"solution.py": counter}).passed
 
 
 @needs_docker

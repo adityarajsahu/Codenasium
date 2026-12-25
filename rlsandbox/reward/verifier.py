@@ -17,15 +17,11 @@ from ..tasks import Task
 
 MAX_VALUE_CHARS = 100_000
 
-# Runs one case. It loads its own modules before the workspace becomes importable, and gives
-# the solution /dev/null for stdin, stdout and stderr so prints cannot disturb the result.
-CHILD = r"""
-import ast, os, sys
-channel, limit, entrypoint = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
-args = ast.literal_eval(sys.stdin.read())
-null = os.open(os.devnull, os.O_RDWR)
-for fd in (0, 1, 2):
-    os.dup2(null, fd)
+# Runs inside the sandbox: forks one process per case and prints one JSON line per case. Forking
+# skips Python start-up, which takes about 0.25 s under gVisor. The driver imports little, and
+# before the workspace becomes importable, so files there cannot shadow what it uses.
+DRIVER = r"""
+import ast, json, os, signal, sys, time
 
 def text(v):
     # Subclasses such as Counter or namedtuple are written as their plain base type.
@@ -47,58 +43,62 @@ def text(v):
         return "[" + ", ".join(map(text, v)) + "]"
     raise TypeError("result is not a plain value")
 
-def send(status, value):
+def run_case(source, channel):
+    # The solution gets /dev/null for stdin, stdout and stderr, so prints cannot disturb the result.
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
+    try:
+        args = ast.literal_eval(source)
+        sys.path.insert(0, os.getcwd())
+        status, value = "ok", text(getattr(__import__("solution"), spec["entrypoint"])(*args))
+        if len(value) > spec["max_chars"]:
+            raise ValueError("result is too large")
+    except BaseException as error:
+        status, value = "error", type(error).__name__
     data = (status + "\n" + value).encode("utf-8", "backslashreplace")
     while data:
         data = data[os.write(channel, data):]
 
-try:
-    sys.path.insert(0, os.getcwd())
-    result = text(getattr(__import__("solution"), entrypoint)(*args))
-    if len(result) > limit:
-        raise ValueError("result is too large")
-except BaseException as error:
-    send("error", type(error).__name__)
-else:
-    send("ok", result)
-os._exit(0)
-"""
+def wait(pid, limit):
+    end = time.monotonic() + limit
+    while os.waitpid(pid, os.WNOHANG)[0] == 0:
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.002)
+    return True
 
-# Runs every case in its own process and prints one JSON line per case.
-DRIVER = r"""
-import json, os, signal, subprocess, sys, tempfile, time
 spec = json.load(sys.stdin)
 deadline = time.monotonic() + spec["budget_s"]
-for index, args in enumerate(spec["cases"]):
+for index, source in enumerate(spec["cases"]):
     started = time.monotonic()
     status, value = "no_result", ""
+    left = min(spec["case_timeout_s"], deadline - started)
     try:
-        with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as answer:
-            given.write(args.encode())
-            given.seek(0)
-            left = min(spec["case_timeout_s"], deadline - started)
-            if left <= 0:
-                status = "timeout"
-            else:
-                child = subprocess.Popen(
-                    [sys.executable, "-I", "-B", "-c", spec["child"], str(answer.fileno()),
-                     str(spec["max_chars"]), spec["entrypoint"]],
-                    stdin=given, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    pass_fds=[answer.fileno()], start_new_session=True)
+        if left <= 0:
+            status = "timeout"
+        else:
+            channel = os.memfd_create("answer")
+            pid = os.fork()
+            if pid == 0:
                 try:
-                    child.wait(left)
-                    answer.seek(0)
-                    raw = answer.read(spec["max_chars"] * 4).decode("utf-8", "replace")
-                    if "\n" in raw:
-                        status, value = raw.split("\n", 1)
-                except subprocess.TimeoutExpired:
-                    status = "timeout"
+                    os.setsid()
+                    run_case(source, channel)
                 finally:
-                    try:
-                        os.killpg(child.pid, signal.SIGKILL)
-                    except OSError:
-                        pass
-                    child.wait()
+                    os._exit(0)
+            finished = wait(pid, left)
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except OSError:
+                pass
+            if finished:
+                raw = os.pread(channel, spec["max_chars"] * 4, 0).decode("utf-8", "replace")
+                if "\n" in raw:
+                    status, value = raw.split("\n", 1)
+            else:
+                status = "timeout"
+                os.waitpid(pid, 0)
+            os.close(channel)
     except Exception as error:
         status, value = "error", type(error).__name__
     print(json.dumps({"case": index, "status": status, "value": value,
@@ -191,9 +191,10 @@ def score(task: Task, output: str) -> Verdict:
 
 
 def verify(task: Task, files: Mapping[str, str], case_timeout_s: float = 5.0, budget_s: float = 20.0,
-           limits: Limits = Limits()) -> Verdict:
+           limits: Limits = Limits(), repeats: int = 1) -> Verdict:
     """Run the hidden cases on `files`, the exported workspace of a finished attempt.
 
+    With `repeats`, all cases run again in new interpreters and the verdict lists every run in turn.
     Raises SandboxError if the infrastructure fails; that must not be scored.
     """
     try:
@@ -203,15 +204,17 @@ def verify(task: Task, files: Mapping[str, str], case_timeout_s: float = 5.0, bu
     except ValueError:
         return Verdict.failed(task, "unusable files")
     spec = json.dumps({
-        "cases": [case.args for case in task.hidden_cases], "entrypoint": task.entrypoint, "child": CHILD,
+        "cases": [case.args for case in task.hidden_cases], "entrypoint": task.entrypoint,
         "case_timeout_s": case_timeout_s, "budget_s": budget_s, "max_chars": MAX_VALUE_CHARS,
     }).encode()
     for _ in range(2):  # a sandbox can die for reasons outside the solution, so try once more
         with DockerSandbox(files, image=task.image, limits=limits) as sandbox:
-            result = sandbox.run_argv(
-                ["python3", "-I", "-c", DRIVER], stdin=spec, timeout=budget_s + 10,
-                output_bytes=2 * len(task.hidden_cases) * (MAX_VALUE_CHARS * 6 + 1000),
-            )
-        if not result.sandbox_died:
-            return score(task, result.output)
+            results = [
+                sandbox.run_argv(["python3", "-I", "-c", DRIVER], stdin=spec, timeout=budget_s + 10,
+                                 output_bytes=2 * len(task.hidden_cases) * (MAX_VALUE_CHARS * 6 + 1000))
+                for _ in range(repeats)
+            ]
+        if not results[-1].sandbox_died:
+            cases = [case for result in results for case in score(task, result.output).cases]
+            return Verdict(tuple(cases), task.metadata.get("visible_case"))
     return Verdict.failed(task, "sandbox died")
