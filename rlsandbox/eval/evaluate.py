@@ -53,6 +53,13 @@ def _hash(*parts: object) -> str:
 FREE = {"adapter", "seed", "commit", "uncommitted", "date", "seconds"}
 
 
+def _agent_code() -> str:
+    """Covers how attempts are run, so a change to the loop or the tools is not mistaken for a better model."""
+    package = Path(__file__).parent.parent
+    files = sorted([*(package / "rollout").glob("*.py"), *(package / "sandbox").glob("*.py")])
+    return _hash({str(f.relative_to(package)): f.read_text() for f in files})
+
+
 def _revision(name: str) -> str | None:
     """The commit of a model in the local Hugging Face cache; None for a plain folder."""
     from transformers.utils import cached_file
@@ -74,6 +81,7 @@ def describe_run(tasks: list[Task], chat: ChatFormat, model, *, adapter: str | N
         "tasks": _hash([asdict(t) for t in tasks]), "task_count": len(tasks), "attempts": attempts,
         "prompts": _hash([chat.start(t) for t in tasks]),  # covers the prompt text, template and tokenizer
         "verifier": _hash(Path(verifier.__file__).read_text()),
+        "agent_code": _agent_code(),
         "agent": asdict(replace(config, concurrency=0, verifiers=0)), "temperature": temperature,
         "seed": seed, "commit": git("rev-parse", "HEAD"), "uncommitted": bool(git("status", "--porcelain")),
         "date": time.strftime("%Y-%m-%d %H:%M:%S"),

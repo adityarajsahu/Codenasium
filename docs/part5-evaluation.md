@@ -14,7 +14,9 @@ the plain average over sources. A new model is better if
 2. no source gets worse with p < 0.05.
 
 The p-value comes from a paired sign-flip test over tasks, the 95% interval from a bootstrap over tasks. A toy "write"
-task and its "fix" twin count as one unit. In simulations, equal models were called better in under 9% of 200 trials.
+task and its "fix" twin count as one unit. In simulations, equal models were called better in 12 of 200 trials (6%).
+
+The second condition mainly protects the toy score. MBPP starts so low that a significant drop is almost impossible.
 
 Validation chooses between checkpoints. The test split is for one final comparison, with both models measured then;
 no model has been run on it yet.
@@ -31,10 +33,13 @@ Temperature 0.7, 6 turns, 384 tokens per turn, 4096 per attempt, 4 attempts per 
 | 0.7 | 6 | 20.0% | 99 s |
 | 0.7 | 12 | 22.5% | 157 s |
 
-Each run records the model revision and hashes of the tasks, prompts and verifier. Runs that differ in any of these
-or in the settings are refused. Machine failures are repeated, so every run has every attempt.
+Each run records the model revision and hashes of the tasks, prompts, verifier and agent code (`rollout/` and `sandbox/`). Runs that differ in any of these
+or in the settings are refused. After a change
+to that code, the baseline has to be measured again. Machine failures are repeated, so every run has every attempt.
 
 ## Baseline: Qwen2.5-0.5B-Instruct on validation
+
+`runs/baseline-val-0` is the baseline to compare against; seed 1 only measures the noise.
 
 150 tasks, 600 attempts per run, about 8 to 9 minutes each:
 
